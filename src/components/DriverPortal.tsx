@@ -280,6 +280,7 @@ interface BeforeInstallPromptEvent extends Event {
 
 interface DriverSessionData {
   session_token: string;
+  isAdminMaster?: boolean;
   driver: {
     id: number;
     codigo: string;
@@ -1103,19 +1104,90 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({ token, previewKey })
     };
   }, [flushOfflineQueue, showToast]);
 
-  // Driver login handler (usuario = nombre01 + contraseña general)
+  // Driver login handler (usuario = nombre01 + contraseña general, OR Admin/Supervisor Supabase Auth)
   const handleDriverLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
-    if (!loginUser.trim() || !loginPass.trim()) {
+    const rawUser = loginUser.trim();
+    const rawPass = loginPass.trim();
+    if (!rawUser || !rawPass) {
       setLoginError('Ingresa tu usuario y contraseña para continuar.');
       return;
     }
     setLoggingIn(true);
     try {
+      const lowerUser = rawUser.toLowerCase();
+      const adminAliasMap: Record<string, string> = {
+        master_pagos: 'pagos.codizulca@gmail.com',
+        master_logistica: 'logistica@codizulca.com',
+        admin: 'pagos.codizulca@gmail.com',
+      };
+      const resolvedAdminEmail = lowerUser.includes('@')
+        ? lowerUser
+        : adminAliasMap[lowerUser] || null;
+
+      if (resolvedAdminEmail) {
+        const { data: authData, error: authErr } = await supabase.auth.signInWithPassword({
+          email: resolvedAdminEmail,
+          password: rawPass,
+        });
+        if (authErr || !authData.user) {
+          throw new Error('Correo o contraseña de administrador incorrectos.');
+        }
+
+        const { data: profData, error: profErr } = await supabase
+          .from('enr_usuarios')
+          .select('id, username, nombre, email, rol, activo')
+          .or(`auth_user_id.eq.${authData.user.id},email.eq.${resolvedAdminEmail}`)
+          .limit(1)
+          .maybeSingle();
+
+        if (profErr || !profData || !profData.activo) {
+          await supabase.auth.signOut().catch(() => {});
+          throw new Error('Tu cuenta corporativa no está activa en Enrutador Codizulca.');
+        }
+
+        const allowedAdminRoles = ['MASTER', 'SUPERVISOR_FLOTA', 'COORDINADOR_RUTAS'];
+        if (!allowedAdminRoles.includes(String(profData.rol || ''))) {
+          await supabase.auth.signOut().catch(() => {});
+          throw new Error('Tu rol corporativo no tiene acceso al portal operativo de choferes.');
+        }
+
+        const { data: fleetRoutes } = await supabase
+          .from('enr_rutas')
+          .select(
+            'id, driver_token, codigo_registro, codigo_sim, fecha_despacho, zona_codigo, camion_placa, chofer_id, chofer, coordinador, perfil_termico, total_pedidos, total_clientes, total_cajas, peso_total_kg, estado, aceptada_chofer, aceptada_at'
+          )
+          .in('estado', ['CONFIRMADA', 'EN_RUTA'])
+          .not('driver_token', 'is', null)
+          .order('created_at', { ascending: false })
+          .limit(50);
+
+        const nextSession: DriverSessionData = {
+          session_token: 'ADMIN_AUTH',
+          isAdminMaster: true,
+          driver: {
+            id: 0,
+            codigo: String(profData.rol || 'MASTER'),
+            nombre: String(profData.nombre || 'Master Codizulca'),
+            usuario: String(profData.email || resolvedAdminEmail),
+            placa_habitual: '09DIAE',
+            telefono: '',
+          },
+        };
+        writeDriverSession(nextSession);
+        setDriverSession(nextSession);
+        setLoginPass('');
+        const routesList = (fleetRoutes || []) as DriverRouteHeader[];
+        setActiveRoutes(routesList);
+        localStorage.setItem(ACTIVE_ROUTES_CACHE_KEY, JSON.stringify(routesList));
+        showToast(`Acceso Administrador (${profData.rol}) habilitado en App Choferes.`);
+        return;
+      }
+
       const { data, error: rpcErr } = await supabase.rpc('enr_driver_login', {
-        p_usuario: loginUser.trim(),
-        p_password: loginPass.trim(),
+        p_usuario: rawUser,
+        p_password: rawPass,
       });
       if (rpcErr) {
         if (rpcErr.message.includes('enr_driver_login')) {
@@ -1163,7 +1235,13 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({ token, previewKey })
   };
 
   const handleDriverLogout = async () => {
-    if (driverSession?.session_token && navigator.onLine) {
+    if (driverSession?.isAdminMaster) {
+      try {
+        await supabase.auth.signOut();
+      } catch {
+        // ignore network error on logout
+      }
+    } else if (driverSession?.session_token && navigator.onLine) {
       try {
         await supabase.rpc('enr_driver_logout', {
           p_session_token: driverSession.session_token,
@@ -1183,12 +1261,36 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({ token, previewKey })
     autoOpenedOnceRef.current = false;
   };
 
-  // Load ONLY the logged-in driver's assigned routes (?chofer=app)
+  // Load ONLY the logged-in driver's assigned routes (?chofer=app) — or all active routes for MASTER admin
   const loadActiveRoutesHub = useCallback(async () => {
     if (!driverSession?.session_token) return;
     setLoadingHub(true);
     setHubError(null);
     try {
+      if (driverSession.isAdminMaster) {
+        const { data: sessData } = await supabase.auth.getSession();
+        if (!sessData.session) {
+          writeDriverSession(null);
+          setDriverSession(null);
+          setLoginError('Tu sesión de administrador expiró. Inicia sesión nuevamente.');
+          return;
+        }
+        const { data: fleetRoutes, error: routesErr } = await supabase
+          .from('enr_rutas')
+          .select(
+            'id, driver_token, codigo_registro, codigo_sim, fecha_despacho, zona_codigo, camion_placa, chofer_id, chofer, coordinador, perfil_termico, total_pedidos, total_clientes, total_cajas, peso_total_kg, estado, aceptada_chofer, aceptada_at'
+          )
+          .in('estado', ['CONFIRMADA', 'EN_RUTA'])
+          .not('driver_token', 'is', null)
+          .order('created_at', { ascending: false })
+          .limit(50);
+        if (routesErr) throw routesErr;
+        const list = (fleetRoutes || []) as DriverRouteHeader[];
+        setActiveRoutes(list);
+        localStorage.setItem(ACTIVE_ROUTES_CACHE_KEY, JSON.stringify(list));
+        return;
+      }
+
       const { data, error: rpcErr } = await supabase.rpc('enr_driver_get_my_routes', {
         p_session_token: driverSession.session_token,
       });
@@ -1248,7 +1350,7 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({ token, previewKey })
     } finally {
       setLoadingHub(false);
     }
-  }, [driverSession?.session_token]);
+  }, [driverSession?.isAdminMaster, driverSession?.session_token]);
 
   useEffect(() => {
     if (isUniversalHub && driverSession && !selectedToken) {
@@ -3059,7 +3161,7 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({ token, previewKey })
 
               <div>
                 <label className="block text-[11px] font-extrabold uppercase tracking-wider text-neutral-600 mb-1.5">
-                  Usuario de Chofer
+                  Usuario de Chofer o Correo Admin
                 </label>
                 <div className="relative">
                   <User className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -3071,12 +3173,12 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({ token, previewKey })
                     autoComplete="username"
                     value={loginUser}
                     onChange={(e) => setLoginUser(e.target.value)}
-                    placeholder="Ej. adolfo01, alejandro02"
+                    placeholder="Ej. adolfo01 o pagos.codizulca@gmail.com"
                     className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-neutral-300 text-sm font-bold text-[#0D0F12] focus:outline-none focus:border-[#C00A14]"
                   />
                 </div>
                 <p className="text-[10px] text-neutral-500 mt-1">
-                  Tu primer nombre + número asignado (también acepta código CHF o cédula)
+                  Choferes: nombre + número (código CHF o cédula) · Administradores: correo corporativo o master_pagos
                 </p>
               </div>
 
@@ -3278,8 +3380,8 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({ token, previewKey })
         <main className="max-w-xl mx-auto px-4 pt-4 space-y-4">
           {hubTab === 'EMERGENCIA' ? (
             <DriverSosPanel
-              sessionToken={driverSession.session_token}
-              driverId={driverSession.driver.id}
+              sessionToken={driverSession.isAdminMaster ? null : driverSession.session_token}
+              driverId={driverSession.isAdminMaster ? null : driverSession.driver.id}
               driverName={driverSession.driver.nombre}
               driverPhone={driverSession.driver.telefono}
               currentPlaca={
@@ -3973,8 +4075,14 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({ token, previewKey })
         {/* TAB 4: EN CASO DE EMERGENCIA (Botón SOS Pánico + Radar Offline + Red Nacional) */}
         {driverTab === 'EMERGENCIA' && (
           <DriverSosPanel
-            sessionToken={isDemoMode ? null : driverSession?.session_token || null}
-            driverId={driverSession?.driver.id ?? route.chofer_id ?? null}
+            sessionToken={
+              isDemoMode || driverSession?.isAdminMaster
+                ? null
+                : driverSession?.session_token || null
+            }
+            driverId={
+              driverSession?.isAdminMaster ? null : driverSession?.driver.id ?? route.chofer_id ?? null
+            }
             driverName={driverSession?.driver.nombre || route.chofer}
             driverPhone={driverSession?.driver.telefono || ''}
             currentPlaca={route.camion_placa || driverSession?.driver.placa_habitual || null}
