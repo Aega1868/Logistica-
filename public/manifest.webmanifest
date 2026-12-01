@@ -1,0 +1,27 @@
+{
+  "id": "/?chofer=app",
+  "name": "Codizulca Choferes — Rutas & GPS Offline",
+  "short_name": "Codi Choferes",
+  "description": "Aplicación offline de rutas asignadas, croquis GPS y auxilio en ruta para choferes de Codizulca (iOS y Android).",
+  "start_url": "/?chofer=app",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait",
+  "background_color": "#0D0F12",
+  "theme_color": "#C00A14",
+  "icons": [
+    {
+      "src": "/logo-codizulca.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/logo-codizulca.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

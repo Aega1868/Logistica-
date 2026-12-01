@@ -1,0 +1,112 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+@layer base {
+  :root {
+    --codi-red: #C00A14;
+    --codi-red-dark: #9B070F;
+    --codi-black: #0D0F12;
+    --codi-charcoal: #181B22;
+    --codi-white: #FFFFFF;
+    --codi-surface: #F4F5F7;
+  }
+
+  body {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background-color: var(--codi-surface);
+    color: #111318;
+  }
+}
+
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #ECEEF2;
+}
+::-webkit-scrollbar-thumb {
+  background: #B8BEC9;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #C00A14;
+}
+
+/* Leaflet overrides so popups, tiles & z-index behave cleanly inside Tailwind v4 layouts */
+.leaflet-container {
+  font-family: inherit;
+  z-index: 10;
+}
+.leaflet-container img,
+.leaflet-pane img,
+.leaflet-tile,
+.leaflet-marker-icon,
+.leaflet-marker-shadow {
+  max-width: none !important;
+  max-height: none !important;
+}
+.leaflet-popup-content-wrapper {
+  border-radius: 12px;
+  box-shadow: 0 10px 25px rgba(13, 15, 18, 0.2);
+}
+.leaflet-tooltip.codi-stop-tooltip {
+  background-color: #0D0F12;
+  color: #FFFFFF;
+  border: 1.5px solid #C00A14;
+  border-radius: 10px;
+  padding: 4px 9px;
+  font-size: 11px;
+  font-weight: 800;
+  box-shadow: 0 6px 16px rgba(13, 15, 18, 0.28);
+  white-space: nowrap;
+}
+.leaflet-tooltip-top.codi-stop-tooltip::before {
+  border-top-color: #C00A14;
+}
+
+/* iOS Safari & Android Standalone PWA compatibility */
+.driver-pwa-root {
+  min-height: 100dvh;
+  overscroll-behavior-y: contain;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+.pwa-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.pwa-safe-bottom {
+  padding-bottom: max(1.5rem, env(safe-area-inset-bottom, 0px));
+}
+/* Prevent iOS Safari forced auto-zoom when tapping <input>/<select>/<textarea> */
+@supports (-webkit-touch-callout: none) {
+  .driver-pwa-root input,
+  .driver-pwa-root select,
+  .driver-pwa-root textarea {
+    font-size: 16px !important;
+  }
+}
+
+/* Print layout for Warehouse LIFO loading sheets */
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  .print-break-avoid {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .lifo-print-expand {
+    display: block !important;
+  }
+  select, input {
+    border: none !important;
+    background: transparent !important;
+    appearance: none !important;
+  }
+}

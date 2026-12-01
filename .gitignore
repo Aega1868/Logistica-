@@ -1,0 +1,21 @@
+# Dependencies & Build
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Environment & Secrets (NEVER commit keys)
+.env
+.env.local
+.env.*.local
+.env.seed.local
+
+# Local ops scripts & bulk client CSV seeds (not required for Render build)
+scripts/
+supabase_seed/
+
+# Python & OS
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
