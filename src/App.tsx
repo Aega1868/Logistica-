@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useState } from 'react';
 import {
   Route,
   FileCheck2,
@@ -22,18 +22,44 @@ import {
   getSosMotivoLabel,
 } from './lib/sosPanic';
 import { LoginScreen } from './components/LoginScreen';
-import { DriverPortal } from './components/DriverPortal';
-import { SimulatorTab } from './components/SimulatorTab';
-import { AuditoriaFacturacionTab } from './components/AuditoriaFacturacionTab';
-import { HistoryTab } from './components/HistoryTab';
-import { FleetTab } from './components/FleetTab';
-import { ClientsMapTab } from './components/ClientsMapTab';
-import { UsersTab } from './components/UsersTab';
-import { SosRadarMapModal } from './components/SosRadarMapModal';
 import { generateOptimalRoutes } from './lib/routerEngine';
 import { trainPredictiveRoutingModel } from './lib/predictiveRoutingEngine';
 import { resolveAllowedModules } from './lib/modulePermissions';
 import type { AppModuleId, EnrFlotaSosAlerta, LoadedBatch, SimOrder, SimRoute } from './types';
+
+const DriverPortal = lazy(() =>
+  import('./components/DriverPortal').then((m) => ({ default: m.DriverPortal }))
+);
+const SimulatorTab = lazy(() =>
+  import('./components/SimulatorTab').then((m) => ({ default: m.SimulatorTab }))
+);
+const AuditoriaFacturacionTab = lazy(() =>
+  import('./components/AuditoriaFacturacionTab').then((m) => ({
+    default: m.AuditoriaFacturacionTab,
+  }))
+);
+const HistoryTab = lazy(() =>
+  import('./components/HistoryTab').then((m) => ({ default: m.HistoryTab }))
+);
+const FleetTab = lazy(() =>
+  import('./components/FleetTab').then((m) => ({ default: m.FleetTab }))
+);
+const ClientsMapTab = lazy(() =>
+  import('./components/ClientsMapTab').then((m) => ({ default: m.ClientsMapTab }))
+);
+const UsersTab = lazy(() =>
+  import('./components/UsersTab').then((m) => ({ default: m.UsersTab }))
+);
+const SosRadarMapModal = lazy(() =>
+  import('./components/SosRadarMapModal').then((m) => ({ default: m.SosRadarMapModal }))
+);
+
+const ModuleLoaderFallback: React.FC<{ label?: string }> = ({ label = 'Cargando módulo...' }) => (
+  <div className="bg-white rounded-2xl border border-neutral-200 p-10 text-center space-y-3 shadow-sm">
+    <div className="w-8 h-8 mx-auto rounded-full border-4 border-[#C00A14] border-t-transparent animate-spin" />
+    <div className="text-xs font-semibold text-neutral-600">{label}</div>
+  </div>
+);
 
 type TabId = AppModuleId;
 
@@ -53,7 +79,24 @@ export const App: React.FC = () => {
     (driverToken === 'app' && urlParams.get('demo') === '1');
   const driverPreviewKey = urlParams.get('chofer_preview') || (isDriverDemoParam ? 'DEMO' : null);
   if (driverToken || driverPreviewKey) {
-    return <DriverPortal token={driverToken} previewKey={driverPreviewKey} />;
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-[#0D0F12] flex flex-col items-center justify-center text-white gap-3 p-6">
+            <div className="w-14 h-14 rounded-2xl bg-white p-1.5 shadow-lg animate-pulse">
+              <img
+                src="/logo-codizulca.png"
+                alt="Codizulca"
+                className="w-full h-full object-contain"
+              />
+            </div>
+            <div className="text-sm font-bold">Abriendo App de Choferes Codizulca...</div>
+          </div>
+        }
+      >
+        <DriverPortal token={driverToken} previewKey={driverPreviewKey} />
+      </Suspense>
+    );
   }
 
   return <AdminApp />;
@@ -466,7 +509,7 @@ const AdminApp: React.FC = () => {
             </div>
           </div>
         ) : (
-          <>
+          <Suspense fallback={<ModuleLoaderFallback />}>
             {effectiveActiveTab === 'SIMULATOR' && (
               <SimulatorTab
                 fleet={data.fleet}
@@ -586,13 +629,14 @@ const AdminApp: React.FC = () => {
                 onNotify={notify}
               />
             )}
-          </>
+          </Suspense>
         )}
       </main>
 
       {/* HQ Tactical SOS Radar Map Modal */}
       {activeSosRadar && (
-        <SosRadarMapModal
+        <Suspense fallback={null}>
+          <SosRadarMapModal
           sos={activeSosRadar}
           routes={data.historyRoutes}
           drivers={data.drivers}
@@ -616,6 +660,7 @@ const AdminApp: React.FC = () => {
           }
           onClose={() => setActiveSosRadar(null)}
         />
+        </Suspense>
       )}
 
       {/* Footer */}

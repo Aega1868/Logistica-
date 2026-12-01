@@ -3,9 +3,13 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
     "dev": "vite --port 5173",
     "build": "tsc -b && vite build",
+    "start": "node server.mjs",
     "preview": "vite preview --port 4173"
   },
   "dependencies": {
