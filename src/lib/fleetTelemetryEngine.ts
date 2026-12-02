@@ -340,7 +340,7 @@ export function buildCorridorHistorySummary(
 }
 
 /**
- * Calcula el tablero integral de desgaste (Gasoil/Gasolina, Cauchos, Repuestos) para las 47 unidades
+ * Calcula el tablero integral de desgaste (Gasoil/Gasolina, Cauchos, Repuestos) para las 26 unidades
  * cruzando salidas históricas (enr_rutas) + registros reales de combustible, cauchos y taller.
  */
 export function computeFleetTelemetry(

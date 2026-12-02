@@ -84,7 +84,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
           <div className="grid grid-cols-3 gap-3 pt-2">
             <div className="rounded-xl bg-white/5 border border-white/10 p-3">
-              <div className="text-lg font-extrabold text-white">47</div>
+              <div className="text-lg font-extrabold text-white">26</div>
               <div className="text-[11px] text-neutral-400">Unidades en flota</div>
             </div>
             <div className="rounded-xl bg-white/5 border border-white/10 p-3">
