@@ -133,7 +133,11 @@ export function isColdThermal(perfil: ThermalProfile): boolean {
 }
 
 export function isTruckColdCompatible(truck: EnrCamion): boolean {
-  return truck.clasificacion === '5TON FRIO' || truck.carroceria === 'CAVA';
+  return (
+    truck.clasificacion === '5TON FRIO' ||
+    truck.carroceria === 'CAVA' ||
+    truck.carroceria === 'PANEL'
+  );
 }
 
 /**
