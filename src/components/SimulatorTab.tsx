@@ -74,6 +74,7 @@ import {
   getNextSequentialRouteId,
   recalculateRouteStats,
 } from '../lib/routerEngine';
+import { computeSixSigmaKPIsForRoutes, VRP_CONFIG } from '../lib/vrpLeanEngine';
 import {
   fetchPedidosManualesAuditoria,
   isPedidosManualesConfigured,
@@ -766,6 +767,11 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
     };
   }, [orders]);
 
+  const sixSigmaKPIs = useMemo(
+    () => computeSixSigmaKPIsForRoutes(routes, zones),
+    [routes, zones]
+  );
+
   const assignedPlacasMap = useMemo(() => {
     const m = new Map<string, string>();
     routes.forEach((r) => {
@@ -1414,6 +1420,74 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Motor VRP Lean Six Sigma · Heijunka & Poka-Yoke KPIs */}
+          {sixSigmaKPIs.totalRoutes > 0 && (
+            <div className="bg-white rounded-2xl border border-neutral-200 px-4 py-3 shadow-xs flex flex-wrap items-center justify-between gap-3 no-print">
+              <div className="flex items-center gap-2">
+                <span className="px-2 py-0.5 rounded-full bg-[#0D0F12] text-white text-[10px] font-extrabold uppercase tracking-wider">
+                  VRP Lean · Heijunka
+                </span>
+                <span className="text-xs font-bold text-neutral-600">
+                  Sweep Angular + Clarke-Wright + 2-opt/Or-opt + LIFO
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-xs">
+                <div className="px-2.5 py-1 rounded-xl bg-neutral-50 border border-neutral-200">
+                  <span className="text-[10px] font-bold uppercase text-neutral-500 mr-1.5">
+                    Utilización Prom.
+                  </span>
+                  <span
+                    className={`font-extrabold ${
+                      sixSigmaKPIs.avgUtilizationPct >= 75 && sixSigmaKPIs.avgUtilizationPct <= 95
+                        ? 'text-emerald-700'
+                        : 'text-[#0D0F12]'
+                    }`}
+                  >
+                    {sixSigmaKPIs.avgUtilizationPct}%
+                  </span>
+                  <span className="text-[10px] text-neutral-400 ml-1">(meta 75–90%)</span>
+                </div>
+                <div className="px-2.5 py-1 rounded-xl bg-neutral-50 border border-neutral-200">
+                  <span className="text-[10px] font-bold uppercase text-neutral-500 mr-1.5">
+                    Balanceo Heijunka σ
+                  </span>
+                  <span
+                    className={`font-extrabold ${
+                      sixSigmaKPIs.stdDevUtilizationPct <= 15
+                        ? 'text-emerald-700'
+                        : 'text-amber-700'
+                    }`}
+                  >
+                    {sixSigmaKPIs.stdDevUtilizationPct}%
+                  </span>
+                </div>
+                <div
+                  className={`px-2.5 py-1 rounded-xl border ${
+                    sixSigmaKPIs.maxUrbanAngularSpreadDeg <= VRP_CONFIG.MAX_ANGULAR_SPREAD_DEG
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-amber-50 border-amber-300 text-amber-900'
+                  }`}
+                >
+                  <span className="text-[10px] font-bold uppercase mr-1.5">Arco Urbano CEDI</span>
+                  <span className="font-extrabold">
+                    {sixSigmaKPIs.maxUrbanAngularSpreadDeg}°
+                  </span>
+                  <span className="text-[10px] opacity-80 ml-1">
+                    (máx. {VRP_CONFIG.MAX_ANGULAR_SPREAD_DEG}°)
+                  </span>
+                </div>
+                <div className="px-2.5 py-1 rounded-xl bg-neutral-50 border border-neutral-200">
+                  <span className="text-[10px] font-bold uppercase text-neutral-500 mr-1.5">
+                    Recorrido Est.
+                  </span>
+                  <span className="font-extrabold text-[#0D0F12]">
+                    {sixSigmaKPIs.totalEstimatedKm.toLocaleString()} km
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Smart Search & Multi-Select Filter Bar (Routes, Drivers & Map) */}
           <div className="bg-white rounded-2xl border border-neutral-200 p-3.5 shadow-xs space-y-2.5 no-print">

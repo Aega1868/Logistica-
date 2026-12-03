@@ -7,8 +7,26 @@ import {
   type CatalogIndex,
 } from './parser';
 
-const PM_URL = (import.meta.env.VITE_PEDIDOS_MANUALES_URL as string | undefined) || '';
-const PM_ANON_KEY = (import.meta.env.VITE_PEDIDOS_MANUALES_ANON_KEY as string | undefined) || '';
+function sanitizeSupabaseUrl(raw: unknown): string {
+  const clean = String(raw || '').trim().replace(/^['"]|['"]$/g, '').replace(/\/+$/, '');
+  if (!clean) return '';
+  if (/^https?:\/\//i.test(clean)) return clean;
+  if (/^[a-z0-9-]+\.supabase\.co$/i.test(clean)) return `https://${clean}`;
+  return clean;
+}
+
+const PM_URL = sanitizeSupabaseUrl(
+  import.meta.env.VITE_PEDIDOS_MANUALES_URL ||
+    import.meta.env.VITE_PEDIDOS_MANUALES_SUPABASE_URL ||
+    ''
+);
+const PM_ANON_KEY = String(
+  import.meta.env.VITE_PEDIDOS_MANUALES_ANON_KEY ||
+    import.meta.env.VITE_PEDIDOS_MANUALES_SUPABASE_ANON_KEY ||
+    ''
+)
+  .trim()
+  .replace(/^['"]|['"]$/g, '');
 
 let pmClient: SupabaseClient | null = null;
 
@@ -19,7 +37,7 @@ export function isPedidosManualesConfigured(): boolean {
 function getReadOnlyPmClient(): SupabaseClient {
   if (!PM_URL || !PM_ANON_KEY) {
     throw new Error(
-      'Faltan VITE_PEDIDOS_MANUALES_URL / VITE_PEDIDOS_MANUALES_ANON_KEY en .env.local para enlazar Pedidos Manuales.'
+      'Faltan VITE_PEDIDOS_MANUALES_URL / VITE_PEDIDOS_MANUALES_ANON_KEY en el entorno (Render → Environment + Clear build cache & deploy) para enlazar Pedidos Manuales.'
     );
   }
   if (!pmClient) {
@@ -297,20 +315,50 @@ export async function fetchPedidosManualesAuditoria(params: {
   }
 
   while (from < 2000) {
-    let q = client
-      .from('orders')
-      .select(REPORT_COLUMNS)
-      .in('status', statuses)
-      .order('created_at', { ascending: false })
-      .range(from, from + pageSize - 1);
+    let data: unknown[] | null = null;
+    let lastError: { message?: string } | null = null;
 
-    if (createdAtFloorIso) {
-      q = q.gte('created_at', createdAtFloorIso);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let q = client
+        .from('orders')
+        .select(REPORT_COLUMNS)
+        .in('status', statuses)
+        .order('created_at', { ascending: false })
+        .range(from, from + pageSize - 1);
+
+      if (createdAtFloorIso) {
+        q = q.gte('created_at', createdAtFloorIso);
+      }
+
+      try {
+        const res = await q;
+        if (!res.error) {
+          data = (res.data || []) as unknown[];
+          lastError = null;
+          break;
+        }
+        lastError = res.error;
+        if (!/failed to fetch|network|fetch/i.test(String(res.error.message || ''))) {
+          break;
+        }
+      } catch (err) {
+        lastError = { message: err instanceof Error ? err.message : String(err) };
+      }
+
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 650));
+      }
     }
 
-    const { data, error } = await q;
-
-    if (error) throw new Error(`Error leyendo Pedidos Manuales: ${error.message}`);
+    if (lastError) {
+      const msg = String(lastError.message || 'Error de conexión');
+      if (/failed to fetch|networkerror|load failed/i.test(msg)) {
+        throw new Error(
+          `No se pudo conectar al Supabase de Pedidos Manuales (${PM_URL}). Verifica en Render → Environment que VITE_PEDIDOS_MANUALES_URL no tenga espacios y que el proyecto Supabase esté activo (no pausado), luego usa Clear build cache & deploy.`
+        );
+      }
+      throw new Error(`Error leyendo Pedidos Manuales: ${msg}`);
+    }
     const batch = (data || []) as Record<string, unknown>[];
     allRows.push(...batch);
     if (batch.length < pageSize) break;

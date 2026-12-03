@@ -459,6 +459,16 @@ export interface SimRoute {
   workdayAlert: 'OK' | 'LARGA' | 'EXCEDIDA';
   stopWindows?: StopDeliveryWindow[];
   predictiveMeta?: PredictiveRouteMeta;
+  angularSpreadDeg?: number;
+}
+
+export interface SixSigmaRouteKPIs {
+  totalRoutes: number;
+  avgUtilizationPct: number;
+  stdDevUtilizationPct: number;
+  maxAngularSpreadDeg: number;
+  maxUrbanAngularSpreadDeg: number;
+  totalEstimatedKm: number;
 }
 
 export interface RedistributionSuggestion {

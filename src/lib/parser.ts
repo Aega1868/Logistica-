@@ -173,8 +173,11 @@ export function buildCatalogIndex(
 
 export function inferCityHintFromFilename(fileName: string): string | null {
   const f = normalizeCityKey(fileName);
+  // Poka-Yoke geográfico: separar La Cañada (Z-11) y Mara/Moján (Z-12) antes de evaluar Oeste/Norte
+  if (/CA[NÑ]ADA|URDANETA/.test(f)) return 'LA CANADA DE URDANETA';
+  if (/\bMARA\b|MOJ[AÁ]N|CARRASQUERO|SINAMAICA|GUAJIRA/.test(f)) return 'MARA';
   if (/RUTA\s*SUR|\bSUR\b|SAN FRANCISCO|ZONA INDUSTRIAL/.test(f)) return 'MARACAIBO SUR';
-  if (/RUTA\s*OESTE|\bOESTE\b|CANADA|LA LIMPIA|CURVA/.test(f)) return 'MARACAIBO OESTE';
+  if (/RUTA\s*OESTE|\bOESTE\b|LA LIMPIA|CURVA|CONCEPCI[OÓ]N/.test(f)) return 'MARACAIBO OESTE';
   if (/RUTA\s*NORTE|\bNORTE\b|BELLA VISTA|MILAGRO/.test(f)) return 'MARACAIBO NORTE';
   if (/CENTRO|CASCO|PULGAS/.test(f)) return 'MARACAIBO CENTRO';
   return null;

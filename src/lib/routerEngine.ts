@@ -14,6 +14,14 @@ import {
   type PredictiveRoutingModel,
   type PredictiveStopInput,
 } from './predictiveRoutingEngine';
+import {
+  aggregateOrdersByClientVrp,
+  buildOptimizedBucketsLeanVRP,
+  computeRouteAngularSpreadDeg,
+  isForbiddenZonePair,
+  sequenceStopsGlobally,
+  VRP_CONFIG,
+} from './vrpLeanEngine';
 
 export const ORIGIN_COORDS = {
   lat: 10.585,
@@ -22,7 +30,6 @@ export const ORIGIN_COORDS = {
 };
 
 const FTL_THRESHOLD_KG = 4200;
-const LOW_OCCUPANCY_MERGE_PCT = 72;
 
 export function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6371;
@@ -141,131 +148,16 @@ export function isTruckColdCompatible(truck: EnrCamion): boolean {
 }
 
 /**
- * Ordena los pedidos de la ruta para descarga eficiente (cerca -> lejos por corredor y GPS)
- * y genera la hoja de carga LIFO (el más lejano se carga primero al fondo de la cava).
+ * Ordena los pedidos de la ruta de forma global (Nearest Neighbor + 2-opt + Or-opt)
+ * desde el CEDI para eliminar cruces/zigzags y genera la hoja de carga LIFO
+ * (el más lejano se carga primero al fondo de la cava).
  */
 export function computeSequences(orders: SimOrder[]): {
   unloadSequence: SimOrder[];
   lifoLoadSequence: SimOrder[];
 } {
-  // Group orders by client so multiple orders for the same client stay adjacent
-  const clientGroups = new Map<string, SimOrder[]>();
-  for (const o of orders) {
-    const key = getClientKey(o);
-    const arr = clientGroups.get(key) || [];
-    arr.push(o);
-    clientGroups.set(key, arr);
-  }
-
-  interface SeqGroup {
-    orders: SimOrder[];
-    corridor: number;
-    lat: number | null;
-    lng: number | null;
-    distKm: number;
-    client: string;
-  }
-
-  const groupEntries: SeqGroup[] = Array.from(clientGroups.values()).map((grp) => {
-    const first = grp[0];
-    return {
-      orders: grp,
-      corridor: first.corridorOrder || 1,
-      lat: first.latitud,
-      lng: first.longitud,
-      distKm: getOrderDistanceKm(first),
-      client: first.cliente,
-    };
-  });
-
-  // Order within each corridor band using Nearest-Neighbor from previous anchor + 2-opt TSP refinement
-  // so stops follow the true shortest consecutive path without zig-zagging across the city!
-  const byCorridor = new Map<number, SeqGroup[]>();
-  for (const g of groupEntries) {
-    const arr = byCorridor.get(g.corridor) || [];
-    arr.push(g);
-    byCorridor.set(g.corridor, arr);
-  }
-
-  const corridorKeys = Array.from(byCorridor.keys()).sort((a, b) => a - b);
-  const orderedGroups: SeqGroup[] = [];
-  let anchorLat = ORIGIN_COORDS.lat;
-  let anchorLng = ORIGIN_COORDS.lng;
-
-  const distBetween = (lat1: number, lng1: number, g: SeqGroup) =>
-    g.lat !== null && g.lng !== null ? haversineKm(lat1, lng1, g.lat, g.lng) : g.distKm;
-
-  for (const cKey of corridorKeys) {
-    const pool = [...(byCorridor.get(cKey) || [])];
-    const withGps = pool.filter((g) => g.lat !== null && g.lng !== null);
-    const withoutGps = pool
-      .filter((g) => g.lat === null || g.lng === null)
-      .sort((a, b) => a.distKm - b.distKm || a.client.localeCompare(b.client));
-
-    // 1) Nearest-Neighbor starting from current anchor (CEDI for first corridor, last stop for next)
-    const chain: SeqGroup[] = [];
-    const remaining = [...withGps];
-    let curLat = anchorLat;
-    let curLng = anchorLng;
-
-    while (remaining.length > 0) {
-      let bestIdx = 0;
-      let bestDist = Infinity;
-      for (let i = 0; i < remaining.length; i++) {
-        const d = distBetween(curLat, curLng, remaining[i]);
-        if (d < bestDist) {
-          bestDist = d;
-          bestIdx = i;
-        }
-      }
-      const next = remaining.splice(bestIdx, 1)[0];
-      chain.push(next);
-      if (next.lat !== null && next.lng !== null) {
-        curLat = next.lat;
-        curLng = next.lng;
-      }
-    }
-
-    // 2) 2-Opt local refinement (eliminates crossing segments like 5->6->12!)
-    if (chain.length >= 4 && chain.length <= 60) {
-      const segDist = (idxA: number, idxB: number) => {
-        const aLat = idxA < 0 ? anchorLat : (chain[idxA].lat as number);
-        const aLng = idxA < 0 ? anchorLng : (chain[idxA].lng as number);
-        const bLat = chain[idxB].lat as number;
-        const bLng = chain[idxB].lng as number;
-        return haversineKm(aLat, aLng, bLat, bLng);
-      };
-
-      let improved = true;
-      let passes = 0;
-      while (improved && passes < 12) {
-        improved = false;
-        passes++;
-        for (let i = 0; i < chain.length - 2; i++) {
-          for (let k = i + 1; k < chain.length - 1; k++) {
-            const currentCost = segDist(i - 1, i) + segDist(k, k + 1);
-            const swappedCost = segDist(i - 1, k) + segDist(i, k + 1);
-            if (swappedCost + 0.02 < currentCost) {
-              const reversed = chain.slice(i, k + 1).reverse();
-              chain.splice(i, k - i + 1, ...reversed);
-              improved = true;
-            }
-          }
-        }
-      }
-    }
-
-    const combined = [...chain, ...withoutGps];
-    orderedGroups.push(...combined);
-    const lastWithGps = [...chain].reverse().find((g) => g.lat !== null && g.lng !== null);
-    if (lastWithGps && lastWithGps.lat !== null && lastWithGps.lng !== null) {
-      anchorLat = lastWithGps.lat;
-      anchorLng = lastWithGps.lng;
-    }
-  }
-
-  const unloadSequence = orderedGroups.flatMap((g) => g.orders);
-  const lifoLoadSequence = [...orderedGroups].reverse().flatMap((g) => g.orders);
+  const stops = aggregateOrdersByClientVrp(orders, getClientKey);
+  const { unloadSequence, lifoLoadSequence } = sequenceStopsGlobally(stops);
   return { unloadSequence, lifoLoadSequence };
 }
 
@@ -530,10 +422,16 @@ export function recalculateRouteStats(
 
   const primaryZoneObj = zonesByCode.get(primaryZoneCode);
   const eta = computeSafeRouteEstimate(unloadSequence, primaryZoneObj, isRetiro, predictiveModel);
+  const angularSpreadDeg = isRetiro ? 0 : computeRouteAngularSpreadDeg(unloadSequence);
 
   if (eta.workdayAlert === 'EXCEDIDA') {
     notes.push(
       `JORNADA EXTENDIDA (${formatDurationMin(eta.estimatedTotalMin)}): se recomienda redistribuir paradas con otro chofer.`
+    );
+  }
+  if (primaryZoneObj?.es_urbana && angularSpreadDeg > VRP_CONFIG.MAX_ANGULAR_SPREAD_DEG) {
+    notes.push(
+      `ARCO ANGULAR ${angularSpreadDeg}° (> ${VRP_CONFIG.MAX_ANGULAR_SPREAD_DEG}°): revisar dispersión respecto al CEDI.`
     );
   }
 
@@ -571,6 +469,7 @@ export function recalculateRouteStats(
     ocupacionPct,
     alertaCapacidad,
     justificacion: notes.join(' '),
+    angularSpreadDeg,
     ...eta,
   };
 }
@@ -647,57 +546,6 @@ function groupByClient(orders: SimOrder[]): ClientBundle[] {
   }));
 }
 
-/**
- * Bin-packing estricto respetando límite DURO de clientes por camión (maxStops) y peso máximo (maxWeightKg).
- * Mantiene agrupados clientes geográficamente cercanos en el corredor.
- */
-function packBundlesStrict(
-  bundles: ClientBundle[],
-  maxStops: number,
-  maxWeightKg: number
-): SimOrder[][] {
-  if (bundles.length === 0) return [];
-
-  // Sort along corridor & distance so adjacent stops end up in the same truck
-  const sorted = [...bundles].sort((a, b) => {
-    if (a.corridor !== b.corridor) return a.corridor - b.corridor;
-    return a.distKm - b.distKm;
-  });
-
-  const bins: { orders: SimOrder[]; weightKg: number; stops: number }[] = [];
-
-  for (const b of sorted) {
-    // If single client exceeds FTL threshold, isolate in its own bin
-    if (b.totalKg >= FTL_THRESHOLD_KG) {
-      bins.push({ orders: [...b.orders], weightKg: b.totalKg, stops: 1 });
-      continue;
-    }
-
-    // Try last open bin first (keeps geographic corridor tight), else any fitting bin
-    let target = bins.length > 0 ? bins[bins.length - 1] : null;
-    if (
-      !target ||
-      target.stops + 1 > maxStops ||
-      target.weightKg + b.totalKg > maxWeightKg
-    ) {
-      target =
-        bins.find(
-          (bin) => bin.stops + 1 <= maxStops && bin.weightKg + b.totalKg <= maxWeightKg
-        ) || null;
-    }
-
-    if (target) {
-      target.orders.push(...b.orders);
-      target.weightKg = +(target.weightKg + b.totalKg).toFixed(2);
-      target.stops += 1;
-    } else {
-      bins.push({ orders: [...b.orders], weightKg: b.totalKg, stops: 1 });
-    }
-  }
-
-  return bins.map((b) => b.orders);
-}
-
 function selectBestTruck(
   weightKg: number,
   perfil: ThermalProfile,
@@ -764,191 +612,32 @@ export function generateOptimalRoutes(
 
   const ordersWithOutliers = markVendorOutliers(rawOrders, zonesByCode);
   const availableTrucks = fleet.filter((t) => t.estado === 'DISPONIBLE' && t.disponible);
-  const coldCaps = availableTrucks
-    .filter(isTruckColdCompatible)
-    .map((t) => t.capacidad_kg)
-    .sort((a, b) => a - b);
-  const allCaps = availableTrucks.map((t) => t.capacidad_kg).sort((a, b) => a - b);
-
-  // Use typical operational truck cap (median, capped at 5000 kg) for multi-stop packing
-  // so routes don't over-pack for a rare 8T/10T truck and end up in SOBREPESO on a 5T truck.
-  const medianCap = (arr: number[]) =>
-    arr.length > 0 ? arr[Math.floor(arr.length / 2)] : 4500;
-  const typicalColdCapKg = Math.min(5000, Math.max(3500, medianCap(coldCaps)));
-  const typicalAnyCapKg = Math.min(5000, Math.max(3500, medianCap(allCaps)));
-
-  // Group orders by zone
-  const byZone = new Map<string, SimOrder[]>();
-  for (const o of ordersWithOutliers) {
-    const arr = byZone.get(o.zonaCodigo) || [];
-    arr.push(o);
-    byZone.set(o.zonaCodigo, arr);
-  }
 
   const buckets: DraftRouteBucket[] = [];
 
-  for (const [zCode, zoneOrders] of byZone.entries()) {
-    const zone = zonesByCode.get(zCode);
-
-    // Retiro en planta: single non-truck bucket
-    if (zCode === 'Z-08') {
-      buckets.push({ zonaCodes: [zCode], primaryZone: zCode, orders: zoneOrders });
-      continue;
-    }
-
-    // Strict hard cap: never exceed global maxStopsPerTruck OR zone max_paradas
-    const strictMaxStops = Math.max(
-      1,
-      Math.min(settings.maxStopsPerTruck, zone?.max_paradas || settings.maxStopsPerTruck)
-    );
-    const zoneMaxTruckCap = zone?.max_camion_kg
-      ? Math.min(zone.max_camion_kg, typicalAnyCapKg)
-      : typicalAnyCapKg;
-    const zoneColdCap = zone?.max_camion_kg
-      ? Math.min(zone.max_camion_kg, typicalColdCapKg)
-      : typicalColdCapKg;
-
-    // Separate FTL clients (>=4,200 kg) first — and if a single client has MULTIPLE orders
-    // exceeding truck capacity (e.g. 6 orders = 17,233 kg), split those orders cleanly across
-    // truck-sized loads instead of creating a 344% overloaded single truck!
-    const allBundles = groupByClient(zoneOrders);
-    const ftlBundles = allBundles.filter((b) => b.totalKg >= FTL_THRESHOLD_KG);
-    const regularOrders = allBundles
-      .filter((b) => b.totalKg < FTL_THRESHOLD_KG)
-      .flatMap((b) => b.orders);
-
-    for (const ftl of ftlBundles) {
-      const capForFtl = ftl.orders.some((o) => isColdThermal(o.perfilTermico))
-        ? zoneColdCap
-        : zoneMaxTruckCap;
-      if (ftl.orders.length > 1 && ftl.totalKg > capForFtl) {
-        const sortedOrders = [...ftl.orders].sort((a, b) => b.pesoKg - a.pesoKg);
-        const subTrips: { orders: SimOrder[]; kg: number }[] = [];
-        for (const ord of sortedOrders) {
-          const fit = subTrips.find((t) => t.kg + ord.pesoKg <= capForFtl);
-          if (fit) {
-            fit.orders.push(ord);
-            fit.kg = +(fit.kg + ord.pesoKg).toFixed(2);
-          } else {
-            subTrips.push({ orders: [ord], kg: ord.pesoKg });
-          }
-        }
-        for (const trip of subTrips) {
-          buckets.push({ zonaCodes: [zCode], primaryZone: zCode, orders: trip.orders });
-        }
-      } else {
-        buckets.push({ zonaCodes: [zCode], primaryZone: zCode, orders: ftl.orders });
-      }
-    }
-
-    if (regularOrders.length === 0) continue;
-
-    if (settings.separateFrioSeco) {
-      const coldOrders = regularOrders.filter((o) => isColdThermal(o.perfilTermico));
-      const dryOrders = regularOrders.filter((o) => !isColdThermal(o.perfilTermico));
-
-      const coldKg = coldOrders.reduce((a, b) => a + b.pesoKg, 0);
-      const dryKg = dryOrders.reduce((a, b) => a + b.pesoKg, 0);
-      const combinedStops = countUniqueClients(regularOrders);
-
-      // Consolidate cold + dry into a mixed route if either is below mixedConsolidationThreshold
-      // and combined fits in 1 cold truck within strictMaxStops
-      const shouldMergeThermal =
-        coldOrders.length > 0 &&
-        dryOrders.length > 0 &&
-        (coldKg < settings.mixedConsolidationThreshold ||
-          dryKg < settings.mixedConsolidationThreshold) &&
-        coldKg + dryKg <= zoneColdCap &&
-        combinedStops <= strictMaxStops;
-
-      if (shouldMergeThermal) {
-        buckets.push({ zonaCodes: [zCode], primaryZone: zCode, orders: regularOrders });
-      } else {
-        if (coldOrders.length > 0) {
-          const packedCold = packBundlesStrict(
-            groupByClient(coldOrders),
-            strictMaxStops,
-            zoneColdCap
-          );
-          packedCold.forEach((grp) =>
-            buckets.push({ zonaCodes: [zCode], primaryZone: zCode, orders: grp })
-          );
-        }
-        if (dryOrders.length > 0) {
-          const packedDry = packBundlesStrict(
-            groupByClient(dryOrders),
-            strictMaxStops,
-            zoneMaxTruckCap
-          );
-          packedDry.forEach((grp) =>
-            buckets.push({ zonaCodes: [zCode], primaryZone: zCode, orders: grp })
-          );
-        }
-      }
-    } else {
-      const hasCold = regularOrders.some((o) => isColdThermal(o.perfilTermico));
-      const cap = hasCold ? zoneColdCap : zoneMaxTruckCap;
-      const packed = packBundlesStrict(groupByClient(regularOrders), strictMaxStops, cap);
-      packed.forEach((grp) =>
-        buckets.push({ zonaCodes: [zCode], primaryZone: zCode, orders: grp })
-      );
-    }
+  // Retiro en planta (Z-08): canal sin camión
+  const retiroOrders = ordersWithOutliers.filter((o) => o.zonaCodigo === 'Z-08');
+  if (retiroOrders.length > 0) {
+    buckets.push({ zonaCodes: ['Z-08'], primaryZone: 'Z-08', orders: retiroOrders });
   }
 
-  // Optional: consolidate low-occupancy adjacent URBAN zones
-  if (settings.consolidateAdjacentUrban) {
-    let mergedAny = true;
-    while (mergedAny) {
-      mergedAny = false;
-      for (let i = 0; i < buckets.length; i++) {
-        const a = buckets[i];
-        const zA = zonesByCode.get(a.primaryZone);
-        if (!zA || !zA.es_urbana || a.primaryZone === 'Z-08') continue;
-        const kgA = a.orders.reduce((s, o) => s + o.pesoKg, 0);
-        const capRefA = Math.min(zA.max_camion_kg || 5000, 5000);
-        if ((kgA / capRefA) * 100 >= LOW_OCCUPANCY_MERGE_PCT) continue;
-
-        const adjList = (zA.zonas_adyacentes || '')
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean);
-
-        for (let j = i + 1; j < buckets.length; j++) {
-          const b = buckets[j];
-          if (!adjList.includes(b.primaryZone)) continue;
-          const zB = zonesByCode.get(b.primaryZone);
-          if (!zB || !zB.es_urbana) continue;
-
-          const combinedOrders = [...a.orders, ...b.orders];
-          const combinedStops = countUniqueClients(combinedOrders);
-          if (combinedStops > settings.maxStopsPerTruck) continue;
-
-          const combinedKg = combinedOrders.reduce((s, o) => s + o.pesoKg, 0);
-          const thermA = computeRouteThermal(a.orders);
-          const thermB = computeRouteThermal(b.orders);
-          const combinedCold = isColdThermal(thermA) || isColdThermal(thermB);
-
-          // If separateFrioSeco is on, only merge different thermals if one is below threshold
-          if (settings.separateFrioSeco && isColdThermal(thermA) !== isColdThermal(thermB)) {
-            const kgB = b.orders.reduce((s, o) => s + o.pesoKg, 0);
-            if (Math.min(kgA, kgB) >= settings.mixedConsolidationThreshold) continue;
-          }
-
-          const maxCap = Math.min(
-            zA.max_camion_kg || 5000,
-            zB.max_camion_kg || 5000,
-            combinedCold ? typicalColdCapKg : typicalAnyCapKg
-          );
-          if (combinedKg > maxCap) continue;
-
-          a.orders = combinedOrders;
-          a.zonaCodes = Array.from(new Set([...a.zonaCodes, ...b.zonaCodes]));
-          buckets.splice(j, 1);
-          mergedAny = true;
-          break;
-        }
-        if (mergedAny) break;
-      }
+  // Motor VRP Lean Six Sigma: Sweep Angular + Heijunka + Clarke-Wright + 2-opt/Or-opt + LIFO
+  const deliveryOrders = ordersWithOutliers.filter((o) => o.zonaCodigo !== 'Z-08');
+  if (deliveryOrders.length > 0) {
+    const { buckets: vrpBuckets } = buildOptimizedBucketsLeanVRP(
+      deliveryOrders,
+      fleet,
+      zones,
+      settings,
+      getClientKey
+    );
+    for (const vb of vrpBuckets) {
+      if (vb.unloadSequence.length === 0) continue;
+      buckets.push({
+        zonaCodes: vb.zonaCodes,
+        primaryZone: vb.primaryZone,
+        orders: vb.unloadSequence,
+      });
     }
   }
 
@@ -1014,12 +703,12 @@ export function generateOptimalRoutes(
     return recalculateRouteStats(baseRoute, fleet, zonesByCode, settings, predictiveModel);
   });
 
-  // Sort deterministically by Zone (Z-01 -> Z-10, Retiro last) then cold-first & weight,
+  // Sort deterministically by Zone (Z-01 -> Z-12, Retiro last) then cold-first & weight,
   // and assign clean sequential names: RUTA 1, RUTA 2, RUTA 3...
   draftRoutes.sort((a, b) => {
     if (a.zonaCodigo === 'Z-08' && b.zonaCodigo !== 'Z-08') return 1;
     if (b.zonaCodigo === 'Z-08' && a.zonaCodigo !== 'Z-08') return -1;
-    const zCmp = a.zonaCodigo.localeCompare(b.zonaCodigo);
+    const zCmp = a.zonaCodigo.localeCompare(b.zonaCodigo, undefined, { numeric: true });
     if (zCmp !== 0) return zCmp;
     const coldA = isColdThermal(a.perfilTermico) ? 0 : 1;
     const coldB = isColdThermal(b.perfilTermico) ? 0 : 1;
@@ -1245,6 +934,13 @@ export function computeRedistributionSuggestions(
         b.orders.length === 0 ||
         b.ocupacionPct >= 45 ||
         mergedAlready.has(b.id)
+      ) {
+        continue;
+      }
+      if (isForbiddenZonePair(a.zonaCodigo, b.zonaCodigo)) continue;
+      if (
+        a.zonaCodigo !== b.zonaCodigo &&
+        computeRouteAngularSpreadDeg([...a.orders, ...b.orders]) > VRP_CONFIG.MAX_ANGULAR_SPREAD_DEG
       ) {
         continue;
       }
