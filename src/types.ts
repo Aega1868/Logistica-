@@ -68,6 +68,8 @@ export interface EnrUsuario {
   rol: UserRole;
   activo: boolean;
   modulos_permitidos?: AppModuleId[] | null;
+  debe_cambiar_clave?: boolean;
+  clave_cambiada_at?: string | null;
   created_at?: string;
 }
 

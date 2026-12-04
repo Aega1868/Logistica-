@@ -68,7 +68,7 @@ export const RulesTab: React.FC<RulesTabProps> = ({
     clave_ciudad: '',
     ciudad_mostrar: '',
     zona_codigo: 'Z-01',
-    zona_corta: 'Z-01 (Urbano Sur)',
+    zona_corta: 'Z-01 (Mcbo Norte)',
     orden_corredor: 1,
     es_personalizada: true,
     latitud: null,

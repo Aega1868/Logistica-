@@ -14,6 +14,7 @@ import {
   Phone,
   Navigation,
   Wrench,
+  KeyRound,
 } from 'lucide-react';
 import { useCodizulcaData } from './hooks/useCodizulcaData';
 import {
@@ -22,6 +23,7 @@ import {
   getSosMotivoLabel,
 } from './lib/sosPanic';
 import { LoginScreen } from './components/LoginScreen';
+import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { generateOptimalRoutes } from './lib/routerEngine';
 import { trainPredictiveRoutingModel } from './lib/predictiveRoutingEngine';
 import { resolveAllowedModules } from './lib/modulePermissions';
@@ -107,6 +109,8 @@ const AdminApp: React.FC = () => {
   const [activeTab, setActiveTab] = useState<TabId>('SIMULATOR');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [activeSosRadar, setActiveSosRadar] = useState<EnrFlotaSosAlerta | null>(null);
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [snoozedFirstLoginPrompt, setSnoozedFirstLoginPrompt] = useState(false);
 
   // Simulation state lifted so switching tabs preserves active work, and cleared 100% on logout
   const [batches, setBatches] = useState<LoadedBatch[]>([]);
@@ -126,6 +130,8 @@ const AdminApp: React.FC = () => {
     setBatches([]);
     setRoutes([]);
     setOrders([]);
+    setShowPasswordModal(false);
+    setSnoozedFirstLoginPrompt(false);
     setActiveTab('SIMULATOR');
     await data.signOut();
   };
@@ -351,6 +357,16 @@ const AdminApp: React.FC = () => {
               >
                 {profile.rol}
               </span>
+
+              <button
+                type="button"
+                onClick={() => setShowPasswordModal(true)}
+                className="p-1.5 xl:px-2.5 xl:py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-neutral-200 hover:text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
+                title="Cambiar mi contraseña"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-[#E53935]" />
+                <span className="hidden xl:inline">Mi Clave</span>
+              </button>
 
               <button
                 type="button"
@@ -626,6 +642,7 @@ const AdminApp: React.FC = () => {
               <UsersTab
                 users={data.usersList}
                 onUpsertUser={data.upsertEnrUsuario}
+                onSetProvisionalPassword={data.setUserProvisionalPassword}
                 onNotify={notify}
               />
             )}
@@ -661,6 +678,24 @@ const AdminApp: React.FC = () => {
           onClose={() => setActiveSosRadar(null)}
         />
         </Suspense>
+      )}
+
+      {/* Optional First-Login / Manual Change Password Modal */}
+      {(showPasswordModal || (Boolean(profile.debe_cambiar_clave) && !snoozedFirstLoginPrompt)) && (
+        <ChangePasswordModal
+          userName={profile.nombre}
+          userEmail={profile.email}
+          isFirstLoginPrompt={!showPasswordModal && Boolean(profile.debe_cambiar_clave)}
+          onChangePassword={data.changeOwnPassword}
+          onKeepProvisional={data.dismissProvisionalPasswordPrompt}
+          onClose={() => {
+            if (!showPasswordModal && profile.debe_cambiar_clave) {
+              setSnoozedFirstLoginPrompt(true);
+            }
+            setShowPasswordModal(false);
+          }}
+          onNotify={notify}
+        />
       )}
 
       {/* Footer */}

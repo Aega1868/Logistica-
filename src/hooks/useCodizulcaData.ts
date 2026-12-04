@@ -501,10 +501,14 @@ export function useCodizulcaData() {
       maxStopsPerTruck: Math.max(1, Number(byKey.get('max_stops_per_truck') || 26)),
       mixedConsolidationThreshold: Math.max(
         0,
-        Number(byKey.get('mixed_consolidation_threshold_kg') || 1200)
+        Number(
+          byKey.get('mixed_consolidation_threshold') ??
+            byKey.get('mixed_consolidation_threshold_kg') ??
+            0.4
+        )
       ),
       separateFrioSeco: (byKey.get('separate_frio_seco') || 'true') === 'true',
-      consolidateAdjacentUrban: (byKey.get('consolidate_adjacent_urban') || 'true') === 'true',
+      consolidateAdjacentUrban: (byKey.get('consolidate_adjacent_urban') || 'false') === 'true',
       originAddress:
         byKey.get('origin_address') || 'Zona Industrial, Maracaibo, Zulia, Venezuela',
     };
@@ -1222,7 +1226,7 @@ export function useCodizulcaData() {
     setColdKeywords((prev) => prev.filter((k) => k.palabra_clave !== keyword));
   }, []);
 
-  // Users CRUD (Master only)
+  // Users CRUD (Master only) + Provisional Auth Password via Edge Function
   const upsertEnrUsuario = useCallback(
     async (user: {
       id?: number;
@@ -1233,38 +1237,71 @@ export function useCodizulcaData() {
       activo: boolean;
       auth_user_id?: string | null;
       modulos_permitidos?: EnrUsuario['modulos_permitidos'];
+      provisionalPassword?: string;
     }) => {
       const cleanUsername = user.username.trim().toLowerCase();
       const cleanEmail = user.email.trim().toLowerCase();
-      const basePayload = {
-        username: cleanUsername,
-        nombre: user.nombre.trim(),
-        email: cleanEmail,
-        rol: user.rol,
-        activo: user.activo,
-        ...(user.auth_user_id !== undefined ? { auth_user_id: user.auth_user_id } : {}),
-      };
-      const extPayload =
-        user.modulos_permitidos !== undefined
-          ? { ...basePayload, modulos_permitidos: user.modulos_permitidos }
-          : basePayload;
+      const cleanProvisionalPass = (user.provisionalPassword || '').trim();
 
-      const writeRow = async (payloadObj: Record<string, unknown>) => {
-        if (user.id) {
-          return supabase.from('enr_usuarios').update(payloadObj).eq('id', user.id);
+      if (cleanProvisionalPass) {
+        if (cleanProvisionalPass.length < 8) {
+          throw new Error('La contraseña provisional debe tener al menos 8 caracteres.');
         }
-        return supabase.from('enr_usuarios').insert(payloadObj);
-      };
+        const { data: fnData, error: fnErr } = await supabase.functions.invoke(
+          'admin-manage-user',
+          {
+            body: {
+              action: 'upsert_user_with_auth',
+              id: user.id,
+              username: cleanUsername,
+              nombre: user.nombre.trim(),
+              email: cleanEmail,
+              rol: user.rol,
+              activo: user.activo,
+              auth_user_id: user.auth_user_id,
+              modulos_permitidos: user.modulos_permitidos,
+              provisionalPassword: cleanProvisionalPass,
+            },
+          }
+        );
+        if (fnErr) {
+          throw new Error(fnErr.message || 'Error creando usuario con contraseña provisional.');
+        }
+        const parsed = (fnData || {}) as { error?: string };
+        if (parsed.error) {
+          throw new Error(parsed.error);
+        }
+      } else {
+        const basePayload = {
+          username: cleanUsername,
+          nombre: user.nombre.trim(),
+          email: cleanEmail,
+          rol: user.rol,
+          activo: user.activo,
+          ...(user.auth_user_id !== undefined ? { auth_user_id: user.auth_user_id } : {}),
+        };
+        const extPayload =
+          user.modulos_permitidos !== undefined
+            ? { ...basePayload, modulos_permitidos: user.modulos_permitidos }
+            : basePayload;
 
-      const attempt = await writeRow(extPayload);
-      if (attempt.error) {
-        const msg = String(attempt.error.message || '');
-        const code = String(attempt.error.code || '');
-        if (code === '42703' || code === 'PGRST204' || msg.includes('modulos_permitidos')) {
-          const fallback = await writeRow(basePayload);
-          if (fallback.error) throw new Error(translateDbError(fallback.error));
-        } else {
-          throw new Error(translateDbError(attempt.error));
+        const writeRow = async (payloadObj: Record<string, unknown>) => {
+          if (user.id) {
+            return supabase.from('enr_usuarios').update(payloadObj).eq('id', user.id);
+          }
+          return supabase.from('enr_usuarios').insert(payloadObj);
+        };
+
+        const attempt = await writeRow(extPayload);
+        if (attempt.error) {
+          const msg = String(attempt.error.message || '');
+          const code = String(attempt.error.code || '');
+          if (code === '42703' || code === 'PGRST204' || msg.includes('modulos_permitidos')) {
+            const fallback = await writeRow(basePayload);
+            if (fallback.error) throw new Error(translateDbError(fallback.error));
+          } else {
+            throw new Error(translateDbError(attempt.error));
+          }
         }
       }
 
@@ -1276,6 +1313,78 @@ export function useCodizulcaData() {
     },
     []
   );
+
+  const setUserProvisionalPassword = useCallback(
+    async (userId: number, provisionalPassword: string) => {
+      const cleanPass = provisionalPassword.trim();
+      if (cleanPass.length < 8) {
+        throw new Error('La contraseña provisional debe tener al menos 8 caracteres.');
+      }
+      const { data: fnData, error: fnErr } = await supabase.functions.invoke('admin-manage-user', {
+        body: {
+          action: 'set_provisional_password',
+          userId,
+          provisionalPassword: cleanPass,
+        },
+      });
+      if (fnErr) {
+        throw new Error(fnErr.message || 'No se pudo asignar la contraseña provisional.');
+      }
+      const parsed = (fnData || {}) as { error?: string };
+      if (parsed.error) {
+        throw new Error(parsed.error);
+      }
+
+      const { data } = await supabase
+        .from('enr_usuarios')
+        .select('*')
+        .order('id', { ascending: true });
+      if (data) setUsersList(data as EnrUsuario[]);
+    },
+    []
+  );
+
+  const changeOwnPassword = useCallback(async (newPassword: string) => {
+    const cleanPass = newPassword.trim();
+    if (cleanPass.length < 8) {
+      throw new Error('La nueva contraseña debe tener al menos 8 caracteres.');
+    }
+    const { error: authErr } = await supabase.auth.updateUser({ password: cleanPass });
+    if (authErr) {
+      throw new Error(authErr.message || 'No se pudo cambiar la contraseña en Supabase Auth.');
+    }
+    const { data: fnData, error: fnErr } = await supabase.functions.invoke('admin-manage-user', {
+      body: { action: 'resolve_provisional_password', changed: true },
+    });
+    if (fnErr) {
+      console.warn('No se pudo actualizar clave_cambiada_at:', fnErr.message);
+    }
+    const nowIso = new Date().toISOString();
+    const updatedFromFn = (fnData as { user?: EnrUsuario } | null)?.user;
+    setProfile((prev) =>
+      updatedFromFn
+        ? updatedFromFn
+        : prev
+        ? { ...prev, debe_cambiar_clave: false, clave_cambiada_at: nowIso }
+        : prev
+    );
+  }, []);
+
+  const dismissProvisionalPasswordPrompt = useCallback(async () => {
+    const { data: fnData, error: fnErr } = await supabase.functions.invoke('admin-manage-user', {
+      body: { action: 'resolve_provisional_password', changed: false },
+    });
+    if (fnErr) {
+      throw new Error(fnErr.message || 'No se pudo guardar tu preferencia.');
+    }
+    const parsed = (fnData || {}) as { error?: string; user?: EnrUsuario };
+    if (parsed.error) {
+      throw new Error(parsed.error);
+    }
+    setProfile((prev) =>
+      parsed.user ? parsed.user : prev ? { ...prev, debe_cambiar_clave: false } : prev
+    );
+  }, []);
 
   // Listen for localStorage sync from Driver App preview tab (before Migration 005 is applied)
   useEffect(() => {
@@ -2293,5 +2402,8 @@ export function useCodizulcaData() {
     addColdKeyword,
     deleteColdKeyword,
     upsertEnrUsuario,
+    setUserProvisionalPassword,
+    changeOwnPassword,
+    dismissProvisionalPasswordPrompt,
   };
 }
