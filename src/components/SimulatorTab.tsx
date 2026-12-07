@@ -86,6 +86,10 @@ import {
   exportPedidosOnlyAI,
   exportProductReportExcel,
 } from '../lib/exporter';
+import {
+  exportS4usRoutesExcel,
+  openS4usRouteReportPrintWindow,
+} from '../lib/s4usReportGenerator';
 import { RouteMap } from './RouteMap';
 
 interface SimulatorTabProps {
@@ -1499,13 +1503,49 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
                   {filteredRoutes.length} de {routes.length} rutas
                 </span>
               </div>
-              <div className="text-[11px] font-semibold text-neutral-500 flex items-center gap-1.5">
-                <Users className="w-3.5 h-3.5 text-[#C00A14]" />
-                Plantilla activa:{' '}
-                <b>
-                  {drivers.filter((d) => d.activo !== false && d.estado === 'DISPONIBLE').length}/
-                  {drivers.length} choferes disponibles
-                </b>
+              <div className="flex flex-wrap items-center gap-2">
+                {filteredRoutes.some((r) => r.orders.length > 0) && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ok = openS4usRouteReportPrintWindow(filteredRoutes, {
+                          coordinator: userName,
+                        });
+                        if (!ok) {
+                          onNotify(
+                            'Permite las ventanas emergentes en tu navegador para abrir el Reporte S4us.',
+                            'error'
+                          );
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-[#0D0F12] hover:bg-[#C00A14] text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 shadow-xs cursor-pointer transition"
+                      title="Abrir Reporte de Pedidos formato S4us (PDF horizontal, 1 ruta por hoja) para Facturación"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      Reportes S4us ({filteredRoutes.filter((r) => r.orders.length > 0).length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        exportS4usRoutesExcel(filteredRoutes, { coordinator: userName })
+                      }
+                      className="px-2.5 py-1.5 rounded-xl border border-neutral-300 bg-white hover:border-[#0D0F12] text-[#0D0F12] text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition"
+                      title="Descargar Excel formato S4us (1 pestaña por ruta) para analistas de Facturación"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                      Excel S4us
+                    </button>
+                  </>
+                )}
+                <div className="text-[11px] font-semibold text-neutral-500 flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-[#C00A14]" />
+                  Plantilla activa:{' '}
+                  <b>
+                    {drivers.filter((d) => d.activo !== false && d.estado === 'DISPONIBLE').length}/
+                    {drivers.length} choferes disponibles
+                  </b>
+                </div>
               </div>
             </div>
 
@@ -2425,15 +2465,47 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
                           Maps
                         </a>
                         {route.orders.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenRouteDriverPreview(route)}
-                            className="px-2.5 py-1.5 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-xs font-bold text-[#0D0F12] inline-flex items-center gap-1 cursor-pointer"
-                            title="Previsualizar vista móvil de chofer con croquis GPS"
-                          >
-                            <Smartphone className="w-3.5 h-3.5 text-[#C00A14]" />
-                            Vista Chofer
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenRouteDriverPreview(route)}
+                              className="px-2.5 py-1.5 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-xs font-bold text-[#0D0F12] inline-flex items-center gap-1 cursor-pointer"
+                              title="Previsualizar vista móvil de chofer con croquis GPS"
+                            >
+                              <Smartphone className="w-3.5 h-3.5 text-[#C00A14]" />
+                              Vista Chofer
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const ok = openS4usRouteReportPrintWindow([route], {
+                                  coordinator: userName,
+                                });
+                                if (!ok) {
+                                  onNotify(
+                                    'Permite ventanas emergentes para abrir el Reporte S4us.',
+                                    'error'
+                                  );
+                                }
+                              }}
+                              className="px-2.5 py-1.5 rounded-xl bg-[#0D0F12] hover:bg-neutral-800 text-xs font-bold text-white inline-flex items-center gap-1 cursor-pointer"
+                              title="Imprimir / Guardar PDF formato S4us de esta ruta para Facturación"
+                            >
+                              <Printer className="w-3.5 h-3.5 text-[#E53935]" />
+                              Reporte S4us
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                exportS4usRoutesExcel([route], { coordinator: userName })
+                              }
+                              className="px-2 py-1.5 rounded-xl border border-neutral-300 bg-white hover:border-[#0D0F12] text-xs font-bold text-[#0D0F12] inline-flex items-center gap-1 cursor-pointer"
+                              title="Descargar Excel formato S4us de esta ruta"
+                            >
+                              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                              XLS
+                            </button>
+                          </>
                         )}
                       </div>
 

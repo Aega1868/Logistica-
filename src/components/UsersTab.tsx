@@ -114,9 +114,13 @@ export const UsersTab: React.FC<UsersTabProps> = ({
   };
 
   const copyCredentials = async (nombre: string, email: string, password: string) => {
+    const appOrigin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : 'https://enrutador-codizulca.onrender.com';
     const text =
       `Acceso Enrutador Codizulca\n` +
-      `URL: https://logistica-cngm.onrender.com\n` +
+      `URL: ${appOrigin}\n` +
       `Usuario: ${nombre}\n` +
       `Correo: ${email}\n` +
       `Contraseña provisional: ${password}\n` +

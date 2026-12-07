@@ -349,6 +349,11 @@ function parseS4usItemLine(
   let cajas = 0;
   let unidades = 0;
   let pesoKg = 0;
+  let subtotal = 0;
+  let impuesto = 0;
+  let total = 0;
+  let sinFacturarCajas: number | undefined;
+  let sinFacturarUnidades: number | undefined;
   let descTokens = tokens;
 
   if (trailingNums.length >= 2 && splitIdx > 0) {
@@ -359,6 +364,15 @@ function parseS4usItemLine(
       cajas = trailingNums[0];
       unidades = trailingNums[1];
       pesoKg = trailingNums[2];
+      if (trailingNums.length >= 6) {
+        subtotal = trailingNums[3];
+        impuesto = trailingNums[4];
+        total = trailingNums[5];
+      }
+      if (trailingNums.length >= 8) {
+        sinFacturarCajas = trailingNums[6];
+        sinFacturarUnidades = trailingNums[7];
+      }
     } else {
       cajas = trailingNums[0];
       pesoKg = trailingNums[1];
@@ -374,9 +388,14 @@ function parseS4usItemLine(
     descripcion,
     categoria,
     perfilTermico: cold ? 'FRIO' : 'SECO',
-    cajas: Math.round(cajas),
+    cajas: +cajas.toFixed(2),
     unidades: Math.round(unidades),
-    pesoKg: +pesoKg.toFixed(2),
+    pesoKg: +pesoKg.toFixed(3),
+    subtotal: +subtotal.toFixed(2),
+    impuesto: +impuesto.toFixed(2),
+    total: +(total || subtotal + impuesto).toFixed(2),
+    sinFacturarCajas: +(sinFacturarCajas ?? cajas).toFixed(2),
+    sinFacturarUnidades: Math.round(sinFacturarUnidades ?? unidades),
   };
 }
 
@@ -425,9 +444,12 @@ function parseDetailedOrdersText(
   interface DraftOrder {
     nroPedido: string;
     vendedor: string;
+    vendedorCodigo?: string;
     codCliente: string;
     cliente: string;
     ciudadOriginal: string;
+    diaVisita?: string;
+    estatusS4us?: string;
     isRejected: boolean;
     items: ParsedOrderItem[];
   }
@@ -437,7 +459,9 @@ function parseDetailedOrdersText(
     draft: DraftOrder,
     cajas: number,
     pesoKg: number,
-    totalPedido: number
+    totalPedido: number,
+    subtotalPedido?: number,
+    impuestoPedido?: number
   ) => {
     if (draft.isRejected) return;
     if (seen.has(draft.nroPedido)) return;
@@ -446,7 +470,7 @@ function parseDetailedOrdersText(
     if (draft.items.length > 0) {
       const itemKgSum = draft.items.reduce((a, b) => a + b.pesoKg, 0);
       if (itemKgSum <= 0 && pesoKg > 0) {
-        const each = +(pesoKg / draft.items.length).toFixed(2);
+        const each = +(pesoKg / draft.items.length).toFixed(3);
         draft.items.forEach((it) => {
           it.pesoKg = each;
           it.estimatedWeight = true;
@@ -476,6 +500,18 @@ function parseDetailedOrdersText(
 
     const finalKg =
       pesoKg > 0 ? pesoKg : draft.items.reduce((a, b) => a + b.pesoKg, 0);
+    const itemsSub = draft.items.reduce((a, b) => a + (b.subtotal || 0), 0);
+    const itemsTax = draft.items.reduce((a, b) => a + (b.impuesto || 0), 0);
+    const itemsTot = draft.items.reduce((a, b) => a + (b.total || 0), 0);
+    const finalTotal = totalPedido > 0 ? totalPedido : itemsTot;
+    const finalSub =
+      subtotalPedido !== undefined && subtotalPedido > 0
+        ? subtotalPedido
+        : itemsSub > 0
+        ? itemsSub
+        : finalTotal - (impuestoPedido || itemsTax);
+    const finalTax =
+      impuestoPedido !== undefined ? impuestoPedido : itemsTax;
 
     if (finalKg <= 0) {
       warnings.push(`Pedido ${draft.nroPedido} (${draft.cliente}) llegó con peso 0 kg.`);
@@ -485,16 +521,21 @@ function parseDetailedOrdersText(
       nroPedido: draft.nroPedido,
       archivoOrigen: fileName,
       vendedor: draft.vendedor,
+      vendedorCodigo: draft.vendedorCodigo,
       codCliente: draft.codCliente,
       cliente: draft.cliente,
       ciudadOriginal: draft.ciudadOriginal,
       displayCity: loc.displayCity,
+      diaVisita: draft.diaVisita || 'TODOS',
+      estatusS4us: draft.estatusS4us || 'PENDIENTE',
       zonaCodigo: loc.zonaCodigo,
       zonaAuto: loc.zonaAuto,
       corridorOrder: loc.corridorOrder,
-      cajas: Math.max(1, Math.round(cajas)),
-      pesoKg: +finalKg.toFixed(2),
-      totalPedido: +totalPedido.toFixed(2),
+      cajas: +cajas.toFixed(2),
+      pesoKg: +finalKg.toFixed(3),
+      subtotalPedido: +finalSub.toFixed(2),
+      impuestoPedido: +finalTax.toFixed(2),
+      totalPedido: +finalTotal.toFixed(2),
       perfilTermico,
       rutaAsignada: '',
       esOutlier: false,
@@ -514,7 +555,10 @@ function parseDetailedOrdersText(
     warnings.push(`Pedido ${draft.nroPedido} no tenía línea "Total Pedido:"; se estimó por ítems.`);
     const sumKg = draft.items.reduce((a, b) => a + b.pesoKg, 0);
     const sumCajas = draft.items.reduce((a, b) => a + b.cajas, 0);
-    finalizeDraft(draft, sumCajas, sumKg, 0);
+    const sumSub = draft.items.reduce((a, b) => a + (b.subtotal || 0), 0);
+    const sumTax = draft.items.reduce((a, b) => a + (b.impuesto || 0), 0);
+    const sumTot = draft.items.reduce((a, b) => a + (b.total || 0), 0);
+    finalizeDraft(draft, sumCajas, sumKg, sumTot, sumSub, sumTax);
   };
 
   for (const rawLine of lines) {
@@ -538,23 +582,30 @@ function parseDetailedOrdersText(
 
     if (inRejectedSection) continue;
 
-    // 1. Formato S4us/Jireh: Pedido: 123 Cliente: 000456 NOMBRE / D. Visita: ... / Ciudad: CIUDAD / Vend.: 12
+    // 1. Formato S4us/Jireh: Pedido: 123 Cliente: 000456 NOMBRE / D. Visita: TODOS / Ciudad: CIUDAD / Vend.: 001 PENDIENTE
     const mpS4us = line.match(
-      /^Pedido:\s*([A-Z0-9-]+)\s+Cliente:\s*(\d+)\s+(.+?)\s*\/\s*D\.\s*Visita:.*?\/\s*Ciudad:\s*(.+?)\s*\/\s*Vend\.?:\s*(.+)$/i
+      /^Pedido:\s*([A-Z0-9-]+)\s+Cliente:\s*(\d+)\s+(.+?)\s*\/\s*D\.\s*Visita:\s*(.*?)\s*\/\s*Ciudad:\s*(.+?)\s*\/\s*Vend\.?:\s*(.+)$/i
     );
     if (mpS4us) {
       if (current) closeIncomplete(current);
-      const vendRaw = mpS4us[5].replace(/\[.*?\]/g, '').trim();
+      const diaVisita = mpS4us[4].trim() || 'TODOS';
+      const vendRaw = mpS4us[6].replace(/\[.*?\]/g, '').trim();
+      const vendParts = vendRaw.match(/^(\S+)(?:\s+(.+))?$/);
+      const vendCode = vendParts ? vendParts[1].trim() : vendRaw;
+      const statusTail = vendParts?.[2]?.trim().toUpperCase() || 'PENDIENTE';
       current = {
         nroPedido: mpS4us[1].trim(),
         codCliente: mpS4us[2].trim(),
         cliente: mpS4us[3].trim(),
-        ciudadOriginal: mpS4us[4].replace(/\s+/g, ' ').trim().toUpperCase(),
+        ciudadOriginal: mpS4us[5].replace(/\s+/g, ' ').trim().toUpperCase(),
+        diaVisita,
+        vendedorCodigo: vendCode,
+        estatusS4us: statusTail,
         vendedor:
           vendedorActual !== 'SIN VENDEDOR'
             ? vendedorActual
-            : /^\d+$/.test(vendRaw)
-            ? `VEND-${vendRaw}`
+            : /^\d+$/.test(vendCode)
+            ? `VEND-${vendCode}`
             : vendRaw,
         isRejected: false,
         items: [],
@@ -638,7 +689,9 @@ function parseDetailedOrdersText(
           current,
           parseNumber(mt[2]),
           parseNumber(mt[4]),
-          parseNumber(mt[7])
+          parseNumber(mt[7]),
+          parseNumber(mt[5]),
+          parseNumber(mt[6])
         );
         current = null;
         continue;

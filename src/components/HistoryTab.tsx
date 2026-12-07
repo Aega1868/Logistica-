@@ -26,6 +26,7 @@ import {
   CircleDot,
   Save,
   BookmarkCheck,
+  Printer,
 } from 'lucide-react';
 import type {
   EnrCamion,
@@ -42,6 +43,7 @@ import type {
   UserRole,
 } from '../types';
 import { exportHistoryExcel } from '../lib/exporter';
+import { openS4usHistoryRouteReport } from '../lib/s4usReportGenerator';
 import {
   buildCorridorHistorySummary,
   estimateTripExpenseBreakdown,
@@ -1912,7 +1914,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
       {detailRoute && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl w-full max-w-3xl shadow-2xl overflow-hidden my-6">
-            <div className="px-5 py-4 bg-[#0D0F12] text-white flex items-center justify-between">
+            <div className="px-5 py-4 bg-[#0D0F12] text-white flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="font-bold text-base">
                   Detalle de Ruta {detailRoute.codigo_registro} ({detailRoute.codigo_sim})
@@ -1922,13 +1924,38 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                   {detailRoute.chofer}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setDetailRoute(null)}
-                className="text-neutral-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={loadingDetail || detailOrders.length === 0}
+                  onClick={() => {
+                    const ok = openS4usHistoryRouteReport(
+                      detailRoute,
+                      detailOrders,
+                      detailItems,
+                      zones
+                    );
+                    if (!ok) {
+                      onNotify(
+                        'Permite las ventanas emergentes en tu navegador para abrir el Reporte S4us.',
+                        'error'
+                      );
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-[#C00A14] hover:bg-[#9B070F] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition"
+                  title="Abrir Reporte de Pedidos formato S4us (PDF horizontal) para Facturación"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Reporte S4us (PDF)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailRoute(null)}
+                  className="text-neutral-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
             <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
               {detailRoute.notas && (

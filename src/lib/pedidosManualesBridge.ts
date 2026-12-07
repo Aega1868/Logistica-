@@ -490,14 +490,20 @@ export async function fetchPedidosManualesAuditoria(params: {
       }
 
       const cold = isColdProduct(desc, params.catalog.coldKeywords);
+      const itemTotal = precio > 0 ? roundTo(precio * qty, 2) : roundTo(Number(it.subtotal ?? it.total ?? 0), 2);
       items.push({
         codigo,
         descripcion: desc || `SKU ${codigo}`,
         categoria: classifyProductCategory(desc, params.catalog.categories),
         perfilTermico: cold ? 'FRIO' : 'SECO',
-        cajas: Math.round(cajas),
+        cajas: +cajas.toFixed(2),
         unidades: Math.round(unidades),
-        pesoKg: kilos,
+        pesoKg: +kilos.toFixed(3),
+        subtotal: itemTotal,
+        impuesto: 0,
+        total: itemTotal,
+        sinFacturarCajas: +cajas.toFixed(2),
+        sinFacturarUnidades: Math.round(unidades),
       });
 
       totalCajas += cajas;

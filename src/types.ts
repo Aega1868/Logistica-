@@ -371,6 +371,11 @@ export interface ParsedOrderItem {
   cajas: number;
   unidades: number;
   pesoKg: number;
+  subtotal?: number;
+  impuesto?: number;
+  total?: number;
+  sinFacturarCajas?: number;
+  sinFacturarUnidades?: number;
   estimatedWeight?: boolean;
 }
 
@@ -378,15 +383,20 @@ export interface SimOrder {
   nroPedido: string;
   archivoOrigen: string;
   vendedor: string;
+  vendedorCodigo?: string;
   codCliente: string;
   cliente: string;
   ciudadOriginal: string;
   displayCity: string;
+  diaVisita?: string;
+  estatusS4us?: string;
   zonaCodigo: string;
   zonaAuto: string;
   corridorOrder: number;
   cajas: number;
   pesoKg: number;
+  subtotalPedido?: number;
+  impuestoPedido?: number;
   totalPedido: number;
   perfilTermico: ThermalProfile;
   rutaAsignada: string;
@@ -534,7 +544,11 @@ export interface EnrPedidoDb {
   ruta_id: number | null;
   ruta_asignada: string;
   orden_lifo: number | null;
+  subtotal?: number;
+  impuesto?: number;
   total_pedido: number;
+  dia_visita?: string;
+  estatus_s4us?: string;
   es_outlier: boolean;
   motivo_outlier: string;
   estado: string;
@@ -552,6 +566,11 @@ export interface EnrPedidoItemDb {
   cajas: number;
   unidades: number;
   peso_kg: number;
+  subtotal?: number;
+  impuesto?: number;
+  total?: number;
+  sin_facturar_cajas?: number | null;
+  sin_facturar_unidades?: number | null;
 }
 
 export interface RoutingSettings {
