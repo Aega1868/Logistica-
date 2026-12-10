@@ -3,6 +3,7 @@ import { resolveSellerDisplayName } from './sellerDirectory';
 import type {
   EnrClienteUbicacion,
   EnrPedidoDb,
+  EnrPedidoItemDb,
   EnrRutaDb,
   SimOrder,
   SimRoute,
@@ -315,9 +316,12 @@ export async function copyOrdersForExcel(orders: SimOrder[]): Promise<void> {
 
 export function exportHistoryExcel(
   routes: EnrRutaDb[],
-  orders: EnrPedidoDb[]
+  orders: EnrPedidoDb[],
+  items: EnrPedidoItemDb[] = [],
+  customFileName?: string
 ): void {
   const wb = XLSX.utils.book_new();
+
   appendJsonSheet(
     wb,
     'Resumen_Historial_Rutas',
@@ -340,31 +344,262 @@ export function exportHistoryExcel(
     }))
   );
 
-  const routeCodeById = new Map<number, string>();
-  routes.forEach((r) => routeCodeById.set(r.id, r.codigo_registro));
+  const routeById = new Map<number, EnrRutaDb>();
+  routes.forEach((r) => routeById.set(r.id, r));
 
+  // Filtrar pedidos solo a las rutas incluidas en el reporte (si hay rutas seleccionadas)
+  const filteredOrders =
+    routes.length > 0
+      ? orders.filter((o) => o.ruta_id !== null && routeById.has(o.ruta_id))
+      : orders;
+
+  // Ordenar pedidos por ruta y secuencia LIFO
+  const sortedOrders = [...filteredOrders].sort((a, b) => {
+    const rA = a.ruta_id ?? 0;
+    const rB = b.ruta_id ?? 0;
+    if (rA !== rB) return rA - rB;
+    return (a.orden_lifo ?? 9999) - (b.orden_lifo ?? 9999);
+  });
+
+  // Indexar items por pedido_id
+  const itemsByOrderId = new Map<number, EnrPedidoItemDb[]>();
+  for (const it of items) {
+    const list = itemsByOrderId.get(it.pedido_id) ?? [];
+    list.push(it);
+    itemsByOrderId.set(it.pedido_id, list);
+  }
+
+  // Calcular número de parada por cliente dentro de cada ruta
+  const stopMapByRoute = new Map<number, Map<string, number>>();
+  const getClientNorm = (o: EnrPedidoDb) =>
+    `${(o.cod_cliente || '').trim().toUpperCase()}||${(o.cliente || '').trim().toUpperCase()}`;
+
+  for (const o of sortedOrders) {
+    const rId = o.ruta_id ?? 0;
+    let cMap = stopMapByRoute.get(rId);
+    if (!cMap) {
+      cMap = new Map<string, number>();
+      stopMapByRoute.set(rId, cMap);
+    }
+    const ck = getClientNorm(o);
+    if (!cMap.has(ck)) cMap.set(ck, cMap.size + 1);
+  }
+
+  // Hoja 2: Resumen consolidado por Cliente (pedidos, cajas, kilos y productos por cliente)
+  type ClientAgg = {
+    route: EnrRutaDb | undefined;
+    rutaAsignada: string;
+    parada: number;
+    ordenLifoMin: number;
+    codCliente: string;
+    cliente: string;
+    ciudad: string;
+    vendedor: string;
+    pedidos: string[];
+    cajas: number;
+    unidades: number;
+    kilos: number;
+    skuCount: number;
+    productMap: Map<string, { desc: string; cajas: number; kg: number }>;
+    perfiles: Set<string>;
+    estado: string;
+  };
+
+  const clientGroups = new Map<string, ClientAgg>();
+  for (const o of sortedOrders) {
+    const rId = o.ruta_id ?? 0;
+    const route = o.ruta_id ? routeById.get(o.ruta_id) : undefined;
+    const ck = getClientNorm(o);
+    const groupKey = `${rId}::${ck}`;
+    const parada = stopMapByRoute.get(rId)?.get(ck) ?? 1;
+    const orderItems = itemsByOrderId.get(o.id) ?? [];
+
+    let agg = clientGroups.get(groupKey);
+    if (!agg) {
+      agg = {
+        route,
+        rutaAsignada: o.ruta_asignada,
+        parada,
+        ordenLifoMin: o.orden_lifo ?? 9999,
+        codCliente: o.cod_cliente || '',
+        cliente: o.cliente || '',
+        ciudad: o.ciudad || '',
+        vendedor: o.vendedor || '',
+        pedidos: [],
+        cajas: 0,
+        unidades: 0,
+        kilos: 0,
+        skuCount: 0,
+        productMap: new Map(),
+        perfiles: new Set<string>(),
+        estado: o.estado || '',
+      };
+      clientGroups.set(groupKey, agg);
+    }
+
+    if (o.nro_pedido && !agg.pedidos.includes(o.nro_pedido)) {
+      agg.pedidos.push(o.nro_pedido);
+    }
+    agg.ordenLifoMin = Math.min(agg.ordenLifoMin, o.orden_lifo ?? 9999);
+    agg.cajas += Number(o.cajas) || 0;
+    agg.kilos += Number(o.peso_kg) || 0;
+    if (o.perfil_termico) agg.perfiles.add(o.perfil_termico);
+
+    for (const it of orderItems) {
+      agg.unidades += Number(it.unidades) || 0;
+      const pKey = (it.codigo_sku || it.descripcion || '').trim().toUpperCase();
+      const prev = agg.productMap.get(pKey) ?? {
+        desc: it.descripcion || it.codigo_sku || 'Producto',
+        cajas: 0,
+        kg: 0,
+      };
+      prev.cajas += Number(it.cajas) || 0;
+      prev.kg += Number(it.peso_kg) || 0;
+      agg.productMap.set(pKey, prev);
+    }
+  }
+
+  const clientSummaryRows = Array.from(clientGroups.values()).map((g) => {
+    const productosResumen = Array.from(g.productMap.values())
+      .map((p) => `${p.desc} (${Number(p.cajas.toFixed(1))} cj · ${Number(p.kg.toFixed(2))} kg)`)
+      .join(' | ');
+    const perfil =
+      g.perfiles.has('MIXTO') || (g.perfiles.has('FRIO') && g.perfiles.has('SECO'))
+        ? 'MIXTO'
+        : g.perfiles.has('CONGELADO')
+          ? 'CONGELADO'
+          : g.perfiles.has('FRIO')
+            ? 'FRIO'
+            : 'SECO';
+
+    return {
+      Codigo_Ruta: g.route?.codigo_registro || '',
+      Ruta_Sim: g.route?.codigo_sim || g.rutaAsignada || '',
+      Fecha_Despacho: g.route?.fecha_despacho || '',
+      Zona: g.route?.zona_codigo || '',
+      Camion_Placa: g.route?.camion_placa || 'RETIRO',
+      Chofer: g.route?.chofer || '',
+      Parada: `P${g.parada}`,
+      Orden_LIFO: g.ordenLifoMin === 9999 ? '' : g.ordenLifoMin,
+      Cod_Cliente: g.codCliente,
+      Cliente: g.cliente,
+      Ciudad: g.ciudad,
+      Vendedor: g.vendedor,
+      Cant_Pedidos: g.pedidos.length,
+      Pedidos: g.pedidos.join(', '),
+      Cant_Productos_SKU: g.productMap.size,
+      Total_Cajas: Number(g.cajas.toFixed(2)),
+      Total_Unidades: Number(g.unidades.toFixed(2)),
+      Total_Kilos_Kg: Number(g.kilos.toFixed(2)),
+      Detalle_Productos: productosResumen || '(Sin desglose SKU registrado)',
+      Perfil_Termico: perfil,
+      Estado: g.estado,
+    };
+  });
+
+  appendJsonSheet(wb, 'Resumen_Por_Cliente', clientSummaryRows);
+
+  // Hoja 3: Detalle línea por línea de Productos por Cliente y Pedido
+  const productDetailRows: Record<string, unknown>[] = [];
+  for (const o of sortedOrders) {
+    const rId = o.ruta_id ?? 0;
+    const route = o.ruta_id ? routeById.get(o.ruta_id) : undefined;
+    const ck = getClientNorm(o);
+    const parada = stopMapByRoute.get(rId)?.get(ck) ?? 1;
+    const orderItems = itemsByOrderId.get(o.id) ?? [];
+
+    if (orderItems.length > 0) {
+      for (const it of orderItems) {
+        productDetailRows.push({
+          Codigo_Ruta: route?.codigo_registro || '',
+          Ruta_Sim: route?.codigo_sim || o.ruta_asignada || '',
+          Fecha_Despacho: route?.fecha_despacho || '',
+          Zona: route?.zona_codigo || o.zona_codigo || '',
+          Camion_Placa: route?.camion_placa || 'RETIRO',
+          Chofer: route?.chofer || '',
+          Parada: `P${parada}`,
+          Orden_LIFO: o.orden_lifo ?? '',
+          Pedido: o.nro_pedido,
+          Cod_Cliente: o.cod_cliente,
+          Cliente: o.cliente,
+          Ciudad: o.ciudad,
+          Vendedor: o.vendedor,
+          Codigo_SKU: it.codigo_sku || '',
+          Producto_Descripcion: it.descripcion || '',
+          Categoria: it.categoria || '',
+          Perfil_Termico_Prod: it.perfil_termico || o.perfil_termico,
+          Cajas_Producto: Number((Number(it.cajas) || 0).toFixed(2)),
+          Unidades_Producto: Number((Number(it.unidades) || 0).toFixed(2)),
+          Kilos_Producto_Kg: Number((Number(it.peso_kg) || 0).toFixed(2)),
+          Cajas_Total_Pedido: Number((Number(o.cajas) || 0).toFixed(2)),
+          Kilos_Total_Pedido_Kg: Number((Number(o.peso_kg) || 0).toFixed(2)),
+        });
+      }
+    } else {
+      productDetailRows.push({
+        Codigo_Ruta: route?.codigo_registro || '',
+        Ruta_Sim: route?.codigo_sim || o.ruta_asignada || '',
+        Fecha_Despacho: route?.fecha_despacho || '',
+        Zona: route?.zona_codigo || o.zona_codigo || '',
+        Camion_Placa: route?.camion_placa || 'RETIRO',
+        Chofer: route?.chofer || '',
+        Parada: `P${parada}`,
+        Orden_LIFO: o.orden_lifo ?? '',
+        Pedido: o.nro_pedido,
+        Cod_Cliente: o.cod_cliente,
+        Cliente: o.cliente,
+        Ciudad: o.ciudad,
+        Vendedor: o.vendedor,
+        Codigo_SKU: '',
+        Producto_Descripcion: '(Sin desglose SKU registrado)',
+        Categoria: '',
+        Perfil_Termico_Prod: o.perfil_termico,
+        Cajas_Producto: Number((Number(o.cajas) || 0).toFixed(2)),
+        Unidades_Producto: 0,
+        Kilos_Producto_Kg: Number((Number(o.peso_kg) || 0).toFixed(2)),
+        Cajas_Total_Pedido: Number((Number(o.cajas) || 0).toFixed(2)),
+        Kilos_Total_Pedido_Kg: Number((Number(o.peso_kg) || 0).toFixed(2)),
+      });
+    }
+  }
+
+  appendJsonSheet(wb, 'Detalle_Productos_Cliente', productDetailRows);
+
+  // Hoja 4: Detalle de Pedidos Registrados (enriquecido con cant. de productos y resumen)
   appendJsonSheet(
     wb,
     'Detalle_Pedidos_Registrados',
-    orders.map((o) => ({
-      Codigo_Ruta: o.ruta_id ? routeCodeById.get(o.ruta_id) || '' : '',
-      Ruta_Asignada: o.ruta_asignada,
-      Orden_LIFO: o.orden_lifo ?? '',
-      Pedido: o.nro_pedido,
-      Archivo: o.archivo_origen,
-      Vendedor: o.vendedor,
-      Cod_Cliente: o.cod_cliente,
-      Cliente: o.cliente,
-      Ciudad: o.ciudad,
-      Zona: o.zona_auto || o.zona_codigo || '',
-      Cajas: o.cajas,
-      Peso_Kg: o.peso_kg,
-      Perfil_Termico: o.perfil_termico,
-      Estado: o.estado,
-    }))
+    sortedOrders.map((o) => {
+      const orderItems = itemsByOrderId.get(o.id) ?? [];
+      const resumenProd = orderItems
+        .map(
+          (it) =>
+            `${it.descripcion || it.codigo_sku} (${Number((Number(it.cajas) || 0).toFixed(1))} cj · ${Number((Number(it.peso_kg) || 0).toFixed(2))} kg)`
+        )
+        .join(' | ');
+      return {
+        Codigo_Ruta: o.ruta_id ? routeById.get(o.ruta_id)?.codigo_registro || '' : '',
+        Ruta_Asignada: o.ruta_asignada,
+        Orden_LIFO: o.orden_lifo ?? '',
+        Pedido: o.nro_pedido,
+        Archivo: o.archivo_origen,
+        Vendedor: o.vendedor,
+        Cod_Cliente: o.cod_cliente,
+        Cliente: o.cliente,
+        Ciudad: o.ciudad,
+        Zona: o.zona_auto || o.zona_codigo || '',
+        Cant_Productos_SKU: orderItems.length,
+        Cajas: o.cajas,
+        Peso_Kg: o.peso_kg,
+        Detalle_Productos: resumenProd || '(Sin desglose SKU registrado)',
+        Perfil_Termico: o.perfil_termico,
+        Estado: o.estado,
+      };
+    })
   );
 
-  XLSX.writeFile(wb, `Historial_Rutas_Codizulca_${stamp()}.xlsx`);
+  const fileName = customFileName || `Historial_Rutas_Codizulca_${stamp()}.xlsx`;
+  XLSX.writeFile(wb, fileName);
 }
 
 export function exportClientsExcel(clients: EnrClienteUbicacion[]): void {
@@ -388,4 +623,4 @@ export function exportClientsExcel(clients: EnrClienteUbicacion[]): void {
     }))
   );
   XLSX.writeFile(wb, `Clientes_GPS_Codizulca_${stamp()}.xlsx`);
-}
+        }
