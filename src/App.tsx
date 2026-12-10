@@ -585,6 +585,7 @@ const AdminApp: React.FC = () => {
                 onDeleteRoute={data.deleteRouteFromDb}
                 onFetchDetail={data.fetchRouteDetail}
                 onFetchAllOrders={data.fetchAllHistoryOrders}
+                onFetchItemsByOrderIds={data.fetchHistoryItemsByOrderIds}
                 onRefresh={data.refreshHistory}
                 onNotify={notify}
               />
