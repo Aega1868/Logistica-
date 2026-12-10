@@ -234,6 +234,22 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
   const [confirmDate, setConfirmDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [confirmNotes, setConfirmNotes] = useState('');
   const [confirming, setConfirming] = useState(false);
+  
+
+  
+  // Manual order add/remove modal & unassigned orders staging pool
+  const [addOrderTargetRouteId, setAddOrderTargetRouteId] = useState<string | null>(null);
+  const [addOrderSearch, setAddOrderSearch] = useState('');
+  const [addOrderFilter, setAddOrderFilter] = useState<'ALL' | 'UNASSIGNED' | 'OTHER_ROUTES'>('ALL');
+  const [selectedOrderNrosToAdd, setSelectedOrderNrosToAdd] = useState<Set<string>>(new Set());
+  const [showUnassignedPanel, setShowUnassignedPanel] = useState(true);
+
+  const unassignedOrders = useMemo(
+    () => orders.filter((o) => o.rutaAsignada === 'SIN_RUTA'),
+    [orders]
+  );
+
+
 
   const zonesByCode = useMemo(() => {
     const m = new Map<string, EnrZona>();
@@ -642,6 +658,80 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
     setRoutes(nextRoutes);
     setOrders(nextOrders);
     onNotify(`Pedido ${nroPedido} reasignado a ${targetRouteId} (métricas y LIFO actualizados).`);
+  };
+
+  const handleRemoveOrderFromRoute = (nroPedido: string) => {
+    const order = orders.find((o) => o.nroPedido === nroPedido);
+    if (!order || order.rutaAsignada === 'SIN_RUTA') return;
+    const prevRouteId = order.rutaAsignada;
+
+    const nextRoutes = routes.map((r) => {
+      if (r.id !== prevRouteId) return r;
+      const remaining = r.orders.filter((o) => o.nroPedido !== nroPedido);
+      return recalculateRouteStats(
+        { ...r, orders: remaining },
+        fleet,
+        zonesByCode,
+        effectiveSettings,
+        predictiveModel
+      );
+    });
+    const nextOrders = orders.map((o) =>
+      o.nroPedido === nroPedido ? { ...o, rutaAsignada: 'SIN_RUTA' } : o
+    );
+    setRoutes(nextRoutes);
+    setOrders(nextOrders);
+    onNotify(`Pedido ${nroPedido} quitado de ${prevRouteId} (enviado a Pedidos Sin Ruta).`);
+  };
+
+  const handleAddOrdersToRoute = (nroPedidos: string[], targetRouteId: string) => {
+    const uniqueNros = new Set(nroPedidos);
+    const ordersToAdd = orders.filter(
+      (o) => uniqueNros.has(o.nroPedido) && o.rutaAsignada !== targetRouteId
+    );
+    if (ordersToAdd.length === 0) return;
+
+    const affectedSourceRoutes = new Set(
+      ordersToAdd.map((o) => o.rutaAsignada).filter((id) => id && id !== 'SIN_RUTA')
+    );
+
+    const nextRoutes = routes.map((r) => {
+      if (r.id === targetRouteId) {
+        const existingNros = new Set(r.orders.map((o) => o.nroPedido));
+        const toAppend = ordersToAdd
+          .filter((o) => !existingNros.has(o.nroPedido))
+          .map((o) => ({ ...o, rutaAsignada: targetRouteId }));
+        return recalculateRouteStats(
+          { ...r, orders: [...r.orders, ...toAppend] },
+          fleet,
+          zonesByCode,
+          effectiveSettings,
+          predictiveModel
+        );
+      }
+      if (affectedSourceRoutes.has(r.id)) {
+        const remaining = r.orders.filter((o) => !uniqueNros.has(o.nroPedido));
+        return recalculateRouteStats(
+          { ...r, orders: remaining },
+          fleet,
+          zonesByCode,
+          effectiveSettings,
+          predictiveModel
+        );
+      }
+      return r;
+    });
+
+    const nextOrders = orders.map((o) =>
+      uniqueNros.has(o.nroPedido) ? { ...o, rutaAsignada: targetRouteId } : o
+    );
+    setRoutes(nextRoutes);
+    setOrders(nextOrders);
+    onNotify(
+      ordersToAdd.length === 1
+        ? `Pedido ${ordersToAdd[0].nroPedido} agregado a ${targetRouteId}.`
+        : `${ordersToAdd.length} pedidos agregados a ${targetRouteId} (métricas y LIFO actualizados).`
+    );
   };
 
   const handleChangeRouteTruck = (routeId: string, nextPlaca: string) => {
@@ -1539,6 +1629,19 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
                       <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
                       Excel S4us
                     </button>
+                    
+                    {canOperate && (
+                      <button
+                        type="button"
+                        onClick={handleCreateManualRoute}
+                        className="px-2.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-extrabold inline-flex items-center gap-1 shadow-xs cursor-pointer transition"
+                        title="Abrir una nueva ruta manual vacía para conciliar carga"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Nueva Ruta
+                      </button>
+                    )}
+
                   </>
                 )}
                 <div className="text-[11px] font-semibold text-neutral-500 flex items-center gap-1.5">
@@ -1850,6 +1953,77 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
               >
                 Ver todas las rutas ({filteredRoutes.length})
               </button>
+            </div>
+          )}
+
+          {/* Pedidos Sin Ruta / En Espera Staging Bar */}
+          {unassignedOrders.length > 0 && (
+            <div className="bg-amber-50 border border-amber-300 rounded-2xl p-3 space-y-2 no-print">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-extrabold text-amber-950">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    Pedidos Sin Ruta / En Espera ({unassignedOrders.length}) ·{' '}
+                    {unassignedOrders.reduce((s, o) => s + o.cajas, 0)} cj ·{' '}
+                    {unassignedOrders.reduce((s, o) => s + o.pesoKg, 0).toLocaleString()} kg
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowUnassignedPanel((v) => !v)}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 hover:border-amber-500 text-[11px] font-bold text-amber-950 flex items-center gap-1 cursor-pointer"
+                >
+                  {showUnassignedPanel ? (
+                    <>
+                      <ChevronUp className="w-3.5 h-3.5" />
+                      Ocultar
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="w-3.5 h-3.5" />
+                      Ver lista
+                    </>
+                  )}
+                </button>
+              </div>
+              {showUnassignedPanel && (
+                <div className="max-h-52 overflow-y-auto bg-white rounded-xl border border-amber-200 divide-y divide-amber-100">
+                  {unassignedOrders.map((o) => (
+                    <div
+                      key={o.nroPedido}
+                      className="px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <span className="font-mono font-extrabold text-[#0D0F12] mr-2">
+                          {o.nroPedido}
+                        </span>
+                        <span className="font-bold text-[#0D0F12]">{o.cliente}</span>
+                        <span className="text-neutral-500 ml-1.5">
+                          · {o.displayCity} · {o.cajas} cj · {o.pesoKg.toLocaleString()} kg ·{' '}
+                          <span className="font-semibold">{o.perfilTermico}</span>
+                        </span>
+                      </div>
+                      {canOperate && routes.length > 0 && (
+                        <select
+                          value=""
+                          onChange={(e) => {
+                            if (e.target.value) handleMoveOrderToRoute(o.nroPedido, e.target.value);
+                          }}
+                          className="px-2 py-0.5 rounded-lg border border-amber-300 bg-amber-50 text-[11px] font-bold text-[#0D0F12] cursor-pointer"
+                          title="Asignar pedido a una ruta"
+                        >
+                          <option value="">Asignar a ruta...</option>
+                          {routes.map((rOpt) => (
+                            <option key={rOpt.id} value={rOpt.id}>
+                              {rOpt.id} ({rOpt.zonaCodigo} · {rOpt.ocupacionPct}%)
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -2283,6 +2457,26 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
                                 Carga LIFO
                               </button>
                             </div>
+                            
+                            
+                            
+                            {canOperate && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAddOrderTargetRouteId(route.id);
+                                  setAddOrderSearch('');
+                                  setAddOrderFilter(unassignedOrders.length > 0 ? 'UNASSIGNED' : 'ALL');
+                                  setSelectedOrderNrosToAdd(new Set());
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-[#0D0F12] hover:bg-neutral-800 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer no-print"
+                                title={`Agregar pedidos a ${route.id} desde Sin Ruta u otras rutas`}
+                              >
+                                <Plus className="w-3 h-3" />
+                                Agregar Pedido
+                              </button>
+                            )}
+
                           </div>
 
                           {/* Quick Invoice / Order Number Pills Strip */}
@@ -2323,8 +2517,8 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
                                     <th className="px-2 py-1.5">Cliente · Productos</th>
                                     <th className="px-2 py-1.5 text-right">Cajas</th>
                                     <th className="px-2 py-1.5 text-right">Kg</th>
-                                    {canOperate && routes.length > 1 && (
-                                      <th className="px-2 py-1.5 text-right no-print">Mover</th>
+                                    {canOperate && (
+                                      <th className="px-2 py-1.5 text-right no-print">Mover / Quitar</th>
                                     )}
                                   </tr>
                                 </thead>
@@ -2399,7 +2593,7 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
                                       <td className="px-2 py-1.5 text-right font-extrabold text-[#0D0F12] whitespace-nowrap">
                                         {o.pesoKg.toLocaleString()}
                                       </td>
-                                      {canOperate && routes.length > 1 && (
+                                      {canOperate && (
                                         <td className="px-2 py-1.5 text-right whitespace-nowrap no-print">
                                           {routes.length <= 20 || movingOrderNro === o.nroPedido ? (
                                             <select
@@ -2430,6 +2624,16 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
                                               Mover
                                             </button>
                                           )}
+                                          
+                                          <button
+                                            type="button"
+                                            onClick={() => handleRemoveOrderFromRoute(o.nroPedido)}
+                                            className="ml-1 px-1.5 py-0.5 rounded border border-red-200 bg-red-50 hover:bg-red-600 hover:text-white text-red-700 text-[10px] font-bold cursor-pointer"
+                                            title={`Quitar pedido ${o.nroPedido} de ${route.id}`}
+                                          >
+                                            ✕
+                                          </button>
+
                                         </td>
                                       )}
                                     </tr>
@@ -2443,6 +2647,25 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
                                       >
                                         Sin pedidos asignados aún. Mueve pedidos hacia {route.id}{' '}
                                         desde otra ruta.
+                                        
+                                        {canOperate && (
+                                          <div className="mt-2">
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setAddOrderTargetRouteId(route.id);
+                                                setAddOrderSearch('');
+                                                setAddOrderFilter(unassignedOrders.length > 0 ? 'UNASSIGNED' : 'ALL');
+                                                setSelectedOrderNrosToAdd(new Set());
+                                              }}
+                                              className="px-3 py-1 rounded-lg bg-[#0D0F12] hover:bg-neutral-800 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                            >
+                                              <Plus className="w-3 h-3" />
+                                              Agregar Pedido a {route.id}
+                                            </button>
+                                          </div>
+                                        )}
+
                                       </td>
                                     </tr>
                                   )}
@@ -3232,6 +3455,200 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
         </div>
       )}
       {/* Share Driver Link Modal right after Route Confirmation */}
+      {/* Modal: Agregar Pedidos a Ruta (Manual Load Reconciliation) */}
+      {addOrderTargetRouteId && (() => {
+        const targetRoute = routes.find((r) => r.id === addOrderTargetRouteId);
+        if (!targetRoute) return null;
+        const q = addOrderSearch.trim().toLowerCase();
+        const candidates = orders
+          .filter((o) => o.rutaAsignada !== targetRoute.id)
+          .filter((o) => {
+            if (addOrderFilter === 'UNASSIGNED') return o.rutaAsignada === 'SIN_RUTA';
+            if (addOrderFilter === 'OTHER_ROUTES') return o.rutaAsignada !== 'SIN_RUTA';
+            return true;
+          })
+          .filter((o) => {
+            if (!q) return true;
+            return (
+              o.nroPedido.toLowerCase().includes(q) ||
+              o.cliente.toLowerCase().includes(q) ||
+              (o.displayCity || '').toLowerCase().includes(q) ||
+              (o.zonaCodigo || o.zonaAuto || '').toLowerCase().includes(q) ||
+              (o.vendedor || '').toLowerCase().includes(q) ||
+              o.items.some((it) => it.descripcion.toLowerCase().includes(q))
+            );
+          })
+          .sort((a, b) => {
+            if (a.rutaAsignada === 'SIN_RUTA' && b.rutaAsignada !== 'SIN_RUTA') return -1;
+            if (a.rutaAsignada !== 'SIN_RUTA' && b.rutaAsignada === 'SIN_RUTA') return 1;
+            return a.rutaAsignada.localeCompare(b.rutaAsignada);
+          });
+
+        const selectedOrders = candidates.filter((o) => selectedOrderNrosToAdd.has(o.nroPedido));
+        const addedKg = selectedOrders.reduce((s, o) => s + o.pesoKg, 0);
+        const addedBoxes = selectedOrders.reduce((s, o) => s + o.cajas, 0);
+        const projKg = targetRoute.pesoTotalKg + addedKg;
+        const projPct =
+          targetRoute.capacidadKg > 0 ? Math.round((projKg / targetRoute.capacidadKg) * 100) : 0;
+
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[88vh] flex flex-col overflow-hidden shadow-2xl border border-neutral-200">
+              <div className="bg-[#0D0F12] text-white px-5 py-3.5 flex items-center justify-between gap-3">
+                <div>
+                  <h4 className="font-black text-sm flex items-center gap-2">
+                    <Package className="w-4 h-4 text-[#E53935]" />
+                    Agregar Pedidos a {targetRoute.id} ({targetRoute.zonaCodigo})
+                  </h4>
+                  <div className="text-[11px] text-neutral-300 mt-0.5">
+                    Actual: <b>{targetRoute.totalPedidos} ped.</b> ·{' '}
+                    <b>{targetRoute.pesoTotalKg.toLocaleString()} kg</b> /{' '}
+                    {targetRoute.capacidadKg > 0 ? `${targetRoute.capacidadKg.toLocaleString()} kg` : 'Sin unidad'} ({targetRoute.ocupacionPct}%)
+                    {selectedOrders.length > 0 && (
+                      <span className={`ml-2 font-extrabold ${projPct > 100 ? 'text-red-400' : projPct >= 65 ? 'text-emerald-400' : 'text-amber-300'}`}>
+                        → Proyectado (+{selectedOrders.length} ped. · +{addedBoxes} cj · +{addedKg.toLocaleString()} kg):{' '}
+                        {projKg.toLocaleString()} kg ({projPct}%)
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAddOrderTargetRouteId(null)}
+                  className="text-neutral-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-3 border-b border-neutral-200 bg-neutral-50 flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[200px]">
+                  <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={addOrderSearch}
+                    onChange={(e) => setAddOrderSearch(e.target.value)}
+                    placeholder="Buscar por pedido, cliente, ciudad, vendedor o producto..."
+                    className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-neutral-300 bg-white text-xs"
+                  />
+                </div>
+                <div className="flex items-center gap-1 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setAddOrderFilter('ALL')}
+                    className={`px-2.5 py-1 rounded-lg border cursor-pointer ${addOrderFilter === 'ALL' ? 'bg-[#0D0F12] text-white border-[#0D0F12]' : 'bg-white text-neutral-700 border-neutral-300'}`}
+                  >
+                    Todos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAddOrderFilter('UNASSIGNED')}
+                    className={`px-2.5 py-1 rounded-lg border cursor-pointer ${addOrderFilter === 'UNASSIGNED' ? 'bg-amber-600 text-white border-amber-600' : 'bg-white text-amber-800 border-amber-300'}`}
+                  >
+                    Sin Ruta ({unassignedOrders.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAddOrderFilter('OTHER_ROUTES')}
+                    className={`px-2.5 py-1 rounded-lg border cursor-pointer ${addOrderFilter === 'OTHER_ROUTES' ? 'bg-[#0D0F12] text-white border-[#0D0F12]' : 'bg-white text-neutral-700 border-neutral-300'}`}
+                  >
+                    Otras Rutas
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto divide-y divide-neutral-100">
+                {candidates.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-neutral-400">
+                    No hay pedidos disponibles con este filtro.
+                  </div>
+                ) : (
+                  candidates.map((o) => {
+                    const checked = selectedOrderNrosToAdd.has(o.nroPedido);
+                    return (
+                      <div
+                        key={o.nroPedido}
+                        className={`px-4 py-2 flex items-center justify-between gap-2 text-xs hover:bg-neutral-50 ${checked ? 'bg-emerald-50/60' : ''}`}
+                      >
+                        <label className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              setSelectedOrderNrosToAdd((prev) => {
+                                const next = new Set(prev);
+                                if (e.target.checked) next.add(o.nroPedido);
+                                else next.delete(o.nroPedido);
+                                return next;
+                              });
+                            }}
+                            className="rounded border-neutral-300"
+                          />
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold shrink-0 ${o.rutaAsignada === 'SIN_RUTA' ? 'bg-amber-100 text-amber-900 border border-amber-300' : 'bg-neutral-100 text-neutral-700 border border-neutral-300'}`}
+                          >
+                            {o.rutaAsignada === 'SIN_RUTA' ? 'SIN RUTA' : o.rutaAsignada}
+                          </span>
+                          <span className="font-mono font-extrabold text-[#0D0F12] shrink-0">
+                            {o.nroPedido}
+                          </span>
+                          <div className="min-w-0 truncate">
+                            <span className="font-bold text-[#0D0F12]">{o.cliente}</span>
+                            <span className="text-neutral-500 ml-1.5">
+                              · {o.displayCity} · {o.cajas} cj · {o.pesoKg.toLocaleString()} kg · {o.perfilTermico}
+                            </span>
+                          </div>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleAddOrdersToRoute([o.nroPedido], targetRoute.id);
+                            setSelectedOrderNrosToAdd((prev) => {
+                              const next = new Set(prev);
+                              next.delete(o.nroPedido);
+                              return next;
+                            });
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold shrink-0 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                          Agregar
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="px-5 py-3 border-t border-neutral-200 bg-neutral-50 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAddOrderTargetRouteId(null)}
+                  className="px-4 py-1.5 rounded-xl border border-neutral-300 bg-white text-xs font-bold text-neutral-700 cursor-pointer"
+                >
+                  Cerrar
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedOrders.length === 0}
+                  onClick={() => {
+                    handleAddOrdersToRoute(
+                      selectedOrders.map((o) => o.nroPedido),
+                      targetRoute.id
+                    );
+                    setSelectedOrderNrosToAdd(new Set());
+                    setAddOrderTargetRouteId(null);
+                  }}
+                  className="px-4 py-1.5 rounded-xl bg-[#0D0F12] hover:bg-[#C00A14] disabled:opacity-40 text-white text-xs font-extrabold cursor-pointer transition"
+                >
+                  Agregar seleccionados ({selectedOrders.length})
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {sharedConfirmedRoute && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
