@@ -819,6 +819,28 @@ export function useCodizulcaData() {
     return (data || []) as EnrPedidoDb[];
   }, []);
 
+  const fetchHistoryItemsByOrderIds = useCallback(
+    async (pedidoIds: number[]): Promise<EnrPedidoItemDb[]> => {
+      const cleanIds = Array.from(new Set(pedidoIds.filter((n) => Number.isFinite(n))));
+      if (cleanIds.length === 0) return [];
+      const allItems: EnrPedidoItemDb[] = [];
+      const CHUNK = 300;
+      for (let i = 0; i < cleanIds.length; i += CHUNK) {
+        const slice = cleanIds.slice(i, i + CHUNK);
+        const { data, error } = await supabase
+          .from('enr_pedido_items')
+          .select('*')
+          .in('pedido_id', slice);
+        if (error) throw new Error(translateDbError(error));
+        if (data && data.length > 0) {
+          allItems.push(...(data as EnrPedidoItemDb[]));
+        }
+      }
+      return allItems;
+    },
+    []
+  );
+
   // Ultra-lightweight query: fetches ONLY items for orders that actually had an incident (zero RAM bloat)
   const fetchIncidentOrderItems = useCallback(
     async (pedidoIds: number[]): Promise<EnrPedidoItemDb[]> => {
@@ -2391,6 +2413,7 @@ export function useCodizulcaData() {
     deleteRouteFromDb,
     fetchRouteDetail,
     fetchAllHistoryOrders,
+    fetchHistoryItemsByOrderIds,
     fetchIncidentOrderItems,
     fetchActiveDispatchedOrderNumbers,
     upsertTruck,
