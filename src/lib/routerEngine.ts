@@ -301,13 +301,17 @@ export function computeSafeRouteEstimate(
     model: predictiveModel,
   });
 
+  const isColdRoute = unloadSequence.some((o) => isColdThermal(o.perfilTermico));
+  const maxAllowedMin = isColdRoute ? VRP_CONFIG.MAX_WORKDAY_MIN_COLD : VRP_CONFIG.MAX_WORKDAY_MIN_DRY;
+  const warnMin = maxAllowedMin - 60;
+
   return {
     estimatedDistanceKm,
     estimatedDrivingMin: dynamic.estimatedDrivingMin,
     estimatedServiceMin: dynamic.estimatedServiceMin,
     estimatedTotalMin: dynamic.estimatedTotalMin,
     estimatedFinishLabel: formatFinishClock(dynamic.estimatedTotalMin, 7),
-    workdayAlert: dynamic.workdayAlert,
+    workdayAlert: dynamic.estimatedTotalMin > maxAllowedMin ? 'EXCEDIDA' : dynamic.estimatedTotalMin > warnMin ? 'LARGA' : 'OK',
     stopWindows: dynamic.stopWindows,
     predictiveMeta: dynamic.predictiveMeta,
   };
@@ -374,7 +378,7 @@ export function recalculateRouteStats(
     alertaCapacidad = 'SIN_CAMION';
   } else if (ocupacionPct > 100) {
     alertaCapacidad = 'SOBREPESO';
-  } else if (ocupacionPct < 45 && totalPedidos > 0) {
+  } else if (ocupacionPct < 65 && totalPedidos > 0) {
     alertaCapacidad = 'BAJA';
   }
 
@@ -396,12 +400,12 @@ export function recalculateRouteStats(
           pesoTotalKg - truck.capacidad_kg
         ).toFixed(0)} kg.`
       );
-    } else if (ocupacionPct >= 75) {
-      notes.push(`Aprovechamiento óptimo (${ocupacionPct}%) con carga balanceada.`);
-    } else if (ocupacionPct < 45 && totalPedidos > 0) {
-      notes.push(`Ocupación baja (${ocupacionPct}%): evalúa consolidar con zona adyacente.`);
+    } else if (ocupacionPct >= 80) {
+      notes.push(`Aprovechamiento óptimo (${ocupacionPct}% — meta ≥80%) con carga balanceada.`);
+    } else if (ocupacionPct < 65 && totalPedidos > 0) {
+      notes.push(`Ocupación por debajo del piso 65% (${ocupacionPct}%): evalúa consolidar o asignar unidad más liviana.`);
     } else {
-      notes.push(`Ocupación operativa (${ocupacionPct}%) dentro de parámetros.`);
+      notes.push(`Ocupación operativa (${ocupacionPct}% — sobre piso 65%, meta 80%).`);
     }
   }
 
@@ -565,29 +569,53 @@ function selectBestTruck(
 
   const minZ = zone?.min_camion_kg || 0;
   const maxZ = zone?.max_camion_kg || 999999;
+  const isLongHaulForaneo =
+    Boolean(zone) &&
+    !zone!.es_urbana &&
+    !['Z-05', 'Z-11', 'Z-12'].includes(zone!.codigo);
 
-  // Score candidates: prefer trucks that fit weight, match zone capacity bounds,
-  // prefer SECO trucks for SECO loads (to preserve cold fleet), and minimize wasted capacity.
   const fitting = thermalPool.filter((t) => t.capacidad_kg >= weightKg);
   const pool = fitting.length > 0 ? fitting : thermalPool;
 
   pool.sort((a, b) => {
-    // 1. If load is dry, prefer non-cold trucks so cold cava trucks stay free for cold routes
-    if (!needCold) {
-      const aCold = isTruckColdCompatible(a) ? 1 : 0;
-      const bCold = isTruckColdCompatible(b) ? 1 : 0;
-      if (aCold !== bCold) return aCold - bCold;
+    // 0. En rutas foráneas largas (Perijá, Sur del Lago, Falcón, Trujillo), evitar PANEL gasolina
+    if (isLongHaulForaneo) {
+      const aPanel = a.carroceria === 'PANEL' ? 1 : 0;
+      const bPanel = b.carroceria === 'PANEL' ? 1 : 0;
+      if (aPanel !== bPanel) return aPanel - bPanel;
     }
 
-    // 2. Prefer trucks inside zone min/max capacity envelope
-    const aInZone = a.capacidad_kg >= minZ && a.capacidad_kg <= maxZ ? 0 : 1;
-    const bInZone = b.capacidad_kg >= minZ && b.capacidad_kg <= maxZ ? 0 : 1;
-    if (aInZone !== bInZone) return aInZone - bInZone;
-
-    // 3. If both fit, pick smallest capacity that fits (maximize occupancy). If none fit, pick largest.
     if (fitting.length > 0) {
-      return a.capacidad_kg - b.capacidad_kg;
+      const occA = weightKg / a.capacidad_kg;
+      const occB = weightKg / b.capacidad_kg;
+
+      // 1. Priorizar unidades que logren el piso mínimo de 65% de ocupación
+      const aMeetsFloor = occA >= VRP_CONFIG.MIN_UTILIZATION_PCT ? 0 : 1;
+      const bMeetsFloor = occB >= VRP_CONFIG.MIN_UTILIZATION_PCT ? 0 : 1;
+      if (aMeetsFloor !== bMeetsFloor) return aMeetsFloor - bMeetsFloor;
+
+      // 2. Si ambos cumplen (o ambos faltan) el piso y la carga es SECA, preservar flota fría
+      //    cuando haya furgón seco de tamaño equivalente o que cumpla el piso 65%
+      if (!needCold) {
+        const aCold = isTruckColdCompatible(a) ? 1 : 0;
+        const bCold = isTruckColdCompatible(b) ? 1 : 0;
+        if (aCold !== bCold && aMeetsFloor === 0 && bMeetsFloor === 0) {
+          return aCold - bCold;
+        }
+      }
+
+      // 3. Elegir la unidad más pequeña que quepa (maximiza ocupación hacia meta 80%+)
+      if (a.capacidad_kg !== b.capacidad_kg) {
+        return a.capacidad_kg - b.capacidad_kg;
+      }
+
+      // 4. Desempate por rango sugerido de zona
+      const aInZone = a.capacidad_kg >= minZ && a.capacidad_kg <= maxZ ? 0 : 1;
+      const bInZone = b.capacidad_kg >= minZ && b.capacidad_kg <= maxZ ? 0 : 1;
+      return aInZone - bInZone;
     }
+
+    // Si ninguno alcanza en peso, elegir el camión más grande disponible
     return b.capacidad_kg - a.capacidad_kg;
   });
 
@@ -916,7 +944,7 @@ export function computeRedistributionSuggestions(
     if (
       a.zonaCodigo === 'Z-08' ||
       a.orders.length === 0 ||
-      a.ocupacionPct >= 45 ||
+      a.ocupacionPct >= 65 ||
       mergedAlready.has(a.id)
     ) {
       continue;
@@ -932,7 +960,7 @@ export function computeRedistributionSuggestions(
       if (
         b.zonaCodigo === 'Z-08' ||
         b.orders.length === 0 ||
-        b.ocupacionPct >= 45 ||
+        b.ocupacionPct >= 65 ||
         mergedAlready.has(b.id)
       ) {
         continue;
@@ -965,7 +993,7 @@ export function computeRedistributionSuggestions(
       );
       if (combinedCold && targetTruck && !isTruckColdCompatible(targetTruck)) continue;
 
-      if (a.estimatedTotalMin + b.estimatedTotalMin > 540) continue;
+      if (a.estimatedTotalMin + b.estimatedTotalMin > (combinedCold ? VRP_CONFIG.MAX_WORKDAY_MIN_COLD : VRP_CONFIG.MAX_WORKDAY_MIN_DRY)) continue;
 
       mergedAlready.add(a.id);
       mergedAlready.add(b.id);
