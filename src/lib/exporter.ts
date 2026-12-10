@@ -602,6 +602,258 @@ export function exportHistoryExcel(
   XLSX.writeFile(wb, fileName);
 }
 
+export function exportSimRouteDetailExcel(route: SimRoute): void {
+  const wb = XLSX.utils.book_new();
+  const unloadOrders =
+    route.unloadSequence && route.unloadSequence.length > 0
+      ? route.unloadSequence
+      : route.orders;
+
+  const getClientKey = (o: SimRoute['orders'][number]) =>
+    `${(o.codCliente || '').trim().toUpperCase()}||${(o.cliente || '').trim().toUpperCase()}`;
+
+  // Mapear parada, ventana ETA y posición LIFO por cliente/pedido
+  const stopNumByClient = new Map<string, number>();
+  const etaByClientKey = new Map<string, string>();
+  const etaByClientName = new Map<string, string>();
+  const lifoIdxByOrder = new Map<string, number>();
+
+  (route.lifoLoadSequence || []).forEach((o, idx) => {
+    lifoIdxByOrder.set(`${o.nroPedido}||${getClientKey(o)}`, idx + 1);
+  });
+
+  if (route.stopWindows && route.stopWindows.length > 0) {
+    route.stopWindows.forEach((sw) => {
+      const label =
+        sw.etaStartLabel && sw.etaEndLabel
+          ? `${sw.etaStartLabel}–${sw.etaEndLabel}`
+          : sw.etaStartLabel || '';
+      if (sw.clientKey && label) {
+        if (!etaByClientKey.has(sw.clientKey)) etaByClientKey.set(sw.clientKey, label);
+        const upperKey = sw.clientKey.trim().toUpperCase();
+        if (!etaByClientKey.has(upperKey)) etaByClientKey.set(upperKey, label);
+      }
+      const nameKey = (sw.cliente || '').trim().toUpperCase();
+      if (nameKey && label && !etaByClientName.has(nameKey)) {
+        etaByClientName.set(nameKey, label);
+      }
+    });
+  }
+
+  for (const o of unloadOrders) {
+    const ck = getClientKey(o);
+    if (!stopNumByClient.has(ck)) stopNumByClient.set(ck, stopNumByClient.size + 1);
+  }
+
+  // Hoja 1: Resumen_Por_Cliente (igual que Paradas y Pedidos en Ruta)
+  type SimClientAgg = {
+    parada: number;
+    eta: string;
+    ordenLifoMin: number;
+    codCliente: string;
+    cliente: string;
+    ciudad: string;
+    vendedor: string;
+    pedidos: string[];
+    cajas: number;
+    unidades: number;
+    kilos: number;
+    productMap: Map<string, { desc: string; cajas: number; kg: number }>;
+    perfiles: Set<string>;
+  };
+
+  const clientGroups = new Map<string, SimClientAgg>();
+  for (const o of unloadOrders) {
+    const ck = getClientKey(o);
+    const nameKey = (o.cliente || '').trim().toUpperCase();
+    const parada = stopNumByClient.get(ck) ?? 1;
+    const eta =
+      etaByClientKey.get(ck) ||
+      etaByClientKey.get(nameKey) ||
+      etaByClientName.get(nameKey) ||
+      '';
+    const lifoNum = lifoIdxByOrder.get(`${o.nroPedido}||${ck}`) ?? 9999;
+
+    let agg = clientGroups.get(ck);
+    if (!agg) {
+      agg = {
+        parada,
+        eta,
+        ordenLifoMin: lifoNum,
+        codCliente: o.codCliente || '',
+        cliente: o.cliente || '',
+        ciudad: o.displayCity || o.ciudadOriginal || '',
+        vendedor: o.vendedor || '',
+        pedidos: [],
+        cajas: 0,
+        unidades: 0,
+        kilos: 0,
+        productMap: new Map(),
+        perfiles: new Set<string>(),
+      };
+      clientGroups.set(ck, agg);
+    }
+
+    if (o.nroPedido && !agg.pedidos.includes(o.nroPedido)) {
+      agg.pedidos.push(o.nroPedido);
+    }
+    agg.ordenLifoMin = Math.min(agg.ordenLifoMin, lifoNum);
+    agg.cajas += Number(o.cajas) || 0;
+    agg.kilos += Number(o.pesoKg) || 0;
+    if (o.perfilTermico) agg.perfiles.add(o.perfilTermico);
+
+    for (const it of o.items || []) {
+      agg.unidades += Number(it.unidades) || 0;
+      const pKey = (it.codigo || it.descripcion || '').trim().toUpperCase();
+      const prev = agg.productMap.get(pKey) ?? {
+        desc: it.descripcion || it.codigo || 'Producto',
+        cajas: 0,
+        kg: 0,
+      };
+      prev.cajas += Number(it.cajas) || 0;
+      prev.kg += Number(it.pesoKg) || 0;
+      agg.productMap.set(pKey, prev);
+    }
+  }
+
+  const clientRows = Array.from(clientGroups.values())
+    .sort((a, b) => a.parada - b.parada)
+    .map((g) => {
+      const productosResumen = Array.from(g.productMap.values())
+        .map((p) => `${p.desc} (${Number(p.cajas.toFixed(1))} cj · ${Number(p.kg.toFixed(2))} kg)`)
+        .join(' | ');
+      const perfil =
+        g.perfiles.has('MIXTO') || (g.perfiles.has('FRIO') && g.perfiles.has('SECO'))
+          ? 'MIXTO'
+          : g.perfiles.has('CONGELADO')
+            ? 'CONGELADO'
+            : g.perfiles.has('FRIO')
+              ? 'FRIO'
+              : 'SECO';
+
+      return {
+        Ruta: route.id,
+        Zona: route.zonaCodigo,
+        Camion_Placa: route.camionPlaca || 'SIN ASIGNAR',
+        Chofer: route.chofer || 'SIN ASIGNAR',
+        Parada: `P${g.parada}`,
+        Ventana_ETA: g.eta,
+        Orden_LIFO: g.ordenLifoMin === 9999 ? '' : g.ordenLifoMin,
+        Cod_Cliente: g.codCliente,
+        Cliente: g.cliente,
+        Ciudad: g.ciudad,
+        Vendedor: g.vendedor,
+        Cant_Pedidos: g.pedidos.length,
+        Pedidos: g.pedidos.join(', '),
+        Cant_Productos_SKU: g.productMap.size,
+        Total_Cajas: Number(g.cajas.toFixed(2)),
+        Total_Unidades: Number(g.unidades.toFixed(2)),
+        Total_Kilos_Kg: Number(g.kilos.toFixed(2)),
+        Detalle_Productos: productosResumen || '(Sin desglose SKU)',
+        Perfil_Termico: perfil,
+      };
+    });
+
+  appendJsonSheet(wb, 'Resumen_Por_Cliente', clientRows);
+
+  // Hoja 2: Detalle_Productos_Cliente (fila por producto y pedido)
+  const productRows: Record<string, unknown>[] = [];
+  for (const o of unloadOrders) {
+    const ck = getClientKey(o);
+    const nameKey = (o.cliente || '').trim().toUpperCase();
+    const parada = stopNumByClient.get(ck) ?? 1;
+    const eta =
+      etaByClientKey.get(ck) ||
+      etaByClientKey.get(nameKey) ||
+      etaByClientName.get(nameKey) ||
+      '';
+    const lifoNum = lifoIdxByOrder.get(`${o.nroPedido}||${ck}`) ?? '';
+    const orderItems = o.items || [];
+
+    if (orderItems.length > 0) {
+      for (const it of orderItems) {
+        productRows.push({
+          Ruta: route.id,
+          Zona: route.zonaCodigo,
+          Camion_Placa: route.camionPlaca || 'SIN ASIGNAR',
+          Chofer: route.chofer || 'SIN ASIGNAR',
+          Parada: `P${parada}`,
+          Ventana_ETA: eta,
+          Orden_LIFO: lifoNum,
+          Pedido: o.nroPedido,
+          Cod_Cliente: o.codCliente,
+          Cliente: o.cliente,
+          Ciudad: o.displayCity || o.ciudadOriginal || '',
+          Vendedor: o.vendedor,
+          Codigo_SKU: it.codigo || '',
+          Producto_Descripcion: it.descripcion || '',
+          Categoria: it.categoria || '',
+          Perfil_Termico_Prod: it.perfilTermico || o.perfilTermico,
+          Cajas_Producto: Number((Number(it.cajas) || 0).toFixed(2)),
+          Unidades_Producto: Number((Number(it.unidades) || 0).toFixed(2)),
+          Kilos_Producto_Kg: Number((Number(it.pesoKg) || 0).toFixed(2)),
+          Cajas_Total_Pedido: Number((Number(o.cajas) || 0).toFixed(2)),
+          Kilos_Total_Pedido_Kg: Number((Number(o.pesoKg) || 0).toFixed(2)),
+        });
+      }
+    } else {
+      productRows.push({
+        Ruta: route.id,
+        Zona: route.zonaCodigo,
+        Camion_Placa: route.camionPlaca || 'SIN ASIGNAR',
+        Chofer: route.chofer || 'SIN ASIGNAR',
+        Parada: `P${parada}`,
+        Ventana_ETA: eta,
+        Orden_LIFO: lifoNum,
+        Pedido: o.nroPedido,
+        Cod_Cliente: o.codCliente,
+        Cliente: o.cliente,
+        Ciudad: o.displayCity || o.ciudadOriginal || '',
+        Vendedor: o.vendedor,
+        Codigo_SKU: '',
+        Producto_Descripcion: '(Sin desglose SKU)',
+        Categoria: '',
+        Perfil_Termico_Prod: o.perfilTermico,
+        Cajas_Producto: Number((Number(o.cajas) || 0).toFixed(2)),
+        Unidades_Producto: 0,
+        Kilos_Producto_Kg: Number((Number(o.pesoKg) || 0).toFixed(2)),
+        Cajas_Total_Pedido: Number((Number(o.cajas) || 0).toFixed(2)),
+        Kilos_Total_Pedido_Kg: Number((Number(o.pesoKg) || 0).toFixed(2)),
+      });
+    }
+  }
+
+  appendJsonSheet(wb, 'Detalle_Productos_Cliente', productRows);
+
+  // Hoja 3: Resumen_Ruta
+  appendJsonSheet(wb, 'Resumen_Ruta', [
+    {
+      Ruta: route.id,
+      Zona: route.zonaCodigo,
+      Etiqueta_Zona: route.zonaLabel,
+      Corredor: route.corredor,
+      Camion_Placa: route.camionPlaca || 'SIN ASIGNAR',
+      Vehiculo: route.vehiculo,
+      Chofer: route.chofer || 'SIN ASIGNAR',
+      Capacidad_Kg: route.capacidadKg,
+      Perfil_Termico: route.perfilTermico,
+      Paradas: route.totalClientes,
+      Pedidos: route.totalPedidos,
+      Cajas: route.totalCajas,
+      Peso_Total_Kg: Number((Number(route.pesoTotalKg) || 0).toFixed(2)),
+      Ocupacion_Pct: route.ocupacionPct,
+      Distancia_Est_Km: route.estimatedDistanceKm,
+      Duracion_Est_Min: route.estimatedTotalMin,
+      Alerta_Capacidad: route.alertaCapacidad,
+      Alerta_Jornada: route.workdayAlert,
+    },
+  ]);
+
+  const safeId = (route.id || 'RUTA').replace(/[^A-Za-z0-9_-]/g, '_');
+  const safeZone = (route.zonaCodigo || 'ZONA').replace(/[^A-Za-z0-9_-]/g, '_');
+  XLSX.writeFile(wb, `Simulacion_${safeId}_${safeZone}_${stamp()}.xlsx`);
+}
+
 export function exportClientsExcel(clients: EnrClienteUbicacion[]): void {
   const wb = XLSX.utils.book_new();
   appendJsonSheet(
