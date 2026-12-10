@@ -41,11 +41,14 @@ export const CEDI_ORIGIN = {
 
 export const VRP_CONFIG = {
   FTL_THRESHOLD_KG: 4200,
-  TARGET_UTILIZATION_PCT: 0.85,
+  MIN_UTILIZATION_PCT: 0.65,
+  TARGET_UTILIZATION_PCT: 0.80,
   MAX_ANGULAR_SPREAD_DEG: 65,
-  MAX_CENTROID_DIST_KM: 8.5,
+  MAX_CENTROID_DIST_KM: 10.0,
   MIN_CLARKE_WRIGHT_SAVINGS_KM: 2.0,
-  MAX_WORKDAY_MIN: 450,
+  MAX_WORKDAY_MIN: 570,
+  MAX_WORKDAY_MIN_COLD: 510,
+  MAX_WORKDAY_MIN_DRY: 570,
   AVG_URBAN_SPEED_KMH: 28,
   AVG_HIGHWAY_SPEED_KMH: 55,
   AVG_UNLOAD_MIN_PER_STOP: 12,
@@ -53,6 +56,12 @@ export const VRP_CONFIG = {
   TWO_OPT_MAX_PASSES: 25,
   HEIJUNKA_MAX_ITERS: 40,
 } as const;
+
+export function getMaxWorkdayMinForProfile(perfil: ThermalProfile): number {
+  return perfil === 'FRIO' || perfil === 'CONGELADO' || perfil === 'MIXTO'
+    ? VRP_CONFIG.MAX_WORKDAY_MIN_COLD
+    : VRP_CONFIG.MAX_WORKDAY_MIN_DRY;
+}
 
 /**
  * Matriz Poka-Yoke de pares de zonas PROHIBIDOS para consolidación
@@ -513,14 +522,19 @@ export function partitionWithSweepAndHeijunka(
     return a.distFromCediKm - b.distFromCediKm;
   });
 
-  // 3. Calcular K óptimo (Lean: apunta a ~85% utilización pareja y arco <= 65° en urbano)
+  // 3. Calcular K óptimo (Lean: meta 80% y piso mínimo 65% por unidad)
   const totalKg = sorted.reduce((acc, s) => acc + s.totalKg, 0);
   const kByWeight = Math.ceil(totalKg / (maxCapKg * VRP_CONFIG.TARGET_UTILIZATION_PCT));
   const kByStops = Math.ceil(sorted.length / maxStops);
   const totalSpread = computeAngularSpreadDeg(gpsAngles);
-  const kByAngle = isUrban
+  const maxKKeepingFloor = Math.max(
+    1,
+    Math.floor(totalKg / (maxCapKg * VRP_CONFIG.MIN_UTILIZATION_PCT))
+  );
+  const rawKByAngle = isUrban
     ? Math.max(1, Math.ceil(totalSpread / VRP_CONFIG.MAX_ANGULAR_SPREAD_DEG))
     : 1;
+  const kByAngle = Math.min(rawKByAngle, maxKKeepingFloor);
 
   const K = Math.max(1, kByWeight, kByStops, kByAngle);
 
@@ -701,19 +715,17 @@ export function consolidateWithClarkeWright(
   zonesMap: Map<string, EnrZona>,
   settings: RoutingSettings
 ): VrpRouteBucket[] {
-  if (!settings.consolidateAdjacentUrban) return buckets;
-
   const result = [...buckets];
   let merged = true;
 
   while (merged) {
     merged = false;
-    let bestPair: { i: number; j: number; savingsKm: number } | null = null;
+    let bestPair: { i: number; j: number; score: number } | null = null;
 
     for (let i = 0; i < result.length; i++) {
       const bA = result[i];
       const zA = zonesMap.get(bA.primaryZone);
-      if (!zA || !zA.es_urbana || bA.primaryZone === 'Z-08') continue;
+      if (!zA || bA.primaryZone === 'Z-08') continue;
 
       const adjA = (zA.zonas_adyacentes || '')
         .split(',')
@@ -721,31 +733,43 @@ export function consolidateWithClarkeWright(
         .filter(Boolean);
 
       const centA = computeCentroid(bA.stops);
-      if (!centA) continue;
 
       for (let j = i + 1; j < result.length; j++) {
         const bB = result[j];
         const zB = zonesMap.get(bB.primaryZone);
-        if (!zB || !zB.es_urbana || bB.primaryZone === 'Z-08') continue;
+        if (!zB || bB.primaryZone === 'Z-08') continue;
 
-        // Guardarraíl 1: Pares prohibidos (Poka-Yoke anti-cruce CEDI)
-        if (bA.zonaCodes.some((za) => bB.zonaCodes.some((zb) => isForbiddenZonePair(za, zb)))) {
-          continue;
-        }
-        // Guardarraíl 2: Adyacencia declarada en Supabase
-        if (bA.primaryZone !== bB.primaryZone && !adjA.includes(bB.primaryZone)) {
-          continue;
+        const sameZone = bA.primaryZone === bB.primaryZone;
+        const occA = bA.maxCapKg > 0 ? bA.totalKg / bA.maxCapKg : 0;
+        const occB = bB.maxCapKg > 0 ? bB.totalKg / bB.maxCapKg : 0;
+        const eitherUnderFloor =
+          occA < VRP_CONFIG.MIN_UTILIZATION_PCT || occB < VRP_CONFIG.MIN_UTILIZATION_PCT;
+
+        // Si son zonas distintas: requiere consolidación urbana activa + ambas urbanas + adyacentes
+        if (!sameZone) {
+          if (!settings.consolidateAdjacentUrban) continue;
+          if (!zA.es_urbana || !zB.es_urbana) continue;
+          if (bA.zonaCodes.some((za) => bB.zonaCodes.some((zb) => isForbiddenZonePair(za, zb)))) {
+            continue;
+          }
+          if (!adjA.includes(bB.primaryZone)) continue;
+        } else {
+          // Misma zona (urbana o foránea): consolidar si al menos uno está bajo piso 65%
+          // o si consolidación urbana está activa
+          if (!eitherUnderFloor && !settings.consolidateAdjacentUrban) continue;
         }
 
-        // Guardarraíl 3: Capacidad física y tope de paradas
+        // Capacidad física y tope de paradas
         const combinedStops = [...bA.stops, ...bB.stops];
         const combinedKg = bA.totalKg + bB.totalKg;
         const maxCap = Math.min(bA.maxCapKg, bB.maxCapKg);
         const maxStops = Math.min(bA.maxStops, bB.maxStops, settings.maxStopsPerTruck);
         if (combinedStops.length > maxStops || combinedKg > maxCap) continue;
 
-        // Guardarraíl 4: Compatibilidad térmica Frío/Seco (normalizada fracción o kg)
-        if (settings.separateFrioSeco) {
+        // Compatibilidad térmica: si ambos están >= 65%, respetar separateFrioSeco estricto;
+        // si alguno es huérfano (< 65%), permitir mezcla en unidad CAVA siempre respetando tope frío 8.5h
+        const combinedThermal = mergeThermalProfiles([bA.perfilTermico, bB.perfilTermico]);
+        if (settings.separateFrioSeco && !eitherUnderFloor) {
           const coldA = isColdProfile(bA.perfilTermico);
           const coldB = isColdProfile(bB.perfilTermico);
           const mixedThreshKg = resolveMixedThresholdKg(
@@ -757,30 +781,45 @@ export function consolidateWithClarkeWright(
           }
         }
 
-        // Guardarraíl 5: Geometría GPS — distancia entre centroides <= 8.5 km y arco <= 65°
+        // Geometría GPS (en urbano o cruce entre zonas)
+        let savingsKm = 0;
         const centB = computeCentroid(bB.stops);
-        if (!centB) continue;
-        const distAB = haversineKmLocal(centA.lat, centA.lng, centB.lat, centB.lng);
-        if (distAB > VRP_CONFIG.MAX_CENTROID_DIST_KM) continue;
+        if (centA && centB) {
+          const distAB = haversineKmLocal(centA.lat, centA.lng, centB.lat, centB.lng);
+          if (!sameZone && distAB > VRP_CONFIG.MAX_CENTROID_DIST_KM) continue;
 
-        const combinedSpread = computeAngularSpreadDeg(
-          combinedStops.filter((s) => s.lat !== null).map((s) => s.bearingFromCediDeg)
-        );
-        if (combinedSpread > VRP_CONFIG.MAX_ANGULAR_SPREAD_DEG) continue;
+          if (zA.es_urbana || !sameZone) {
+            const combinedSpread = computeAngularSpreadDeg(
+              combinedStops.filter((s) => s.lat !== null).map((s) => s.bearingFromCediDeg)
+            );
+            if (combinedSpread > VRP_CONFIG.MAX_ANGULAR_SPREAD_DEG) continue;
+          }
 
-        // Guardarraíl 6: Ahorro real Clarke-Wright S_ij = d(0,A) + d(0,B) - d(A,B) >= 2.0 km
-        const d0A = haversineKmLocal(CEDI_ORIGIN.lat, CEDI_ORIGIN.lng, centA.lat, centA.lng);
-        const d0B = haversineKmLocal(CEDI_ORIGIN.lat, CEDI_ORIGIN.lng, centB.lat, centB.lng);
-        const savingsKm = d0A + d0B - distAB;
-        if (savingsKm < VRP_CONFIG.MIN_CLARKE_WRIGHT_SAVINGS_KM) continue;
+          const d0A = haversineKmLocal(CEDI_ORIGIN.lat, CEDI_ORIGIN.lng, centA.lat, centA.lng);
+          const d0B = haversineKmLocal(CEDI_ORIGIN.lat, CEDI_ORIGIN.lng, centB.lat, centB.lng);
+          savingsKm = d0A + d0B - distAB;
+          if (!sameZone && !eitherUnderFloor && savingsKm < VRP_CONFIG.MIN_CLARKE_WRIGHT_SAVINGS_KM) {
+            continue;
+          }
+        } else if (!sameZone) {
+          continue;
+        }
 
-        // Guardarraíl 7: Tiempo de jornada <= MAX_WORKDAY_MIN (450 min)
+        // Tope estricto de horas en ruta por perfil térmico (8.5h Frío/Mixto = 510 min, 9.5h Seco = 570 min)
         const seqPreview = sequenceStopsGlobally(combinedStops).orderedStops;
-        const est = estimateBucketMetrics(seqPreview, true);
-        if (est.totalMin > VRP_CONFIG.MAX_WORKDAY_MIN) continue;
+        const est = estimateBucketMetrics(seqPreview, Boolean(zA.es_urbana));
+        const maxWorkdayMin = getMaxWorkdayMinForProfile(combinedThermal);
+        if (est.totalMin > maxWorkdayMin) continue;
 
-        if (!bestPair || savingsKm > bestPair.savingsKm) {
-          bestPair = { i, j, savingsKm };
+        // Priorizar: misma zona + rescate sub-65% + acercarse a meta 80% + ahorro km
+        const combinedOcc = combinedKg / maxCap;
+        const rescueBonus = eitherUnderFloor ? 25 : 0;
+        const sameZoneBonus = sameZone ? 15 : 0;
+        const targetProximity = 10 - Math.abs(combinedOcc - VRP_CONFIG.TARGET_UTILIZATION_PCT) * 10;
+        const score = rescueBonus + sameZoneBonus + targetProximity + Math.max(0, savingsKm);
+
+        if (!bestPair || score > bestPair.score) {
+          bestPair = { i, j, score };
         }
       }
     }
@@ -866,7 +905,9 @@ export function buildOptimizedBucketsLeanVRP(
       const canMix =
         coldStops.length > 0 &&
         dryStops.length > 0 &&
-        Math.min(coldKg, dryKg) < mixedThreshKg &&
+        (Math.min(coldKg, dryKg) < mixedThreshKg ||
+          coldKg < maxCapCold * VRP_CONFIG.MIN_UTILIZATION_PCT ||
+          dryKg < maxCapDry * VRP_CONFIG.MIN_UTILIZATION_PCT) &&
         coldKg + dryKg <= maxCapCold &&
         coldStops.length + dryStops.length <= maxStops;
 
