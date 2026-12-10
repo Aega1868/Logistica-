@@ -85,6 +85,9 @@ import {
   exportFullSimulationExcel,
   exportPedidosOnlyAI,
   exportProductReportExcel,
+  
+  exportSimRouteDetailExcel,
+
 } from '../lib/exporter';
 import {
   exportS4usRoutesExcel,
@@ -2475,6 +2478,20 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
                               <Smartphone className="w-3.5 h-3.5 text-[#C00A14]" />
                               Vista Chofer
                             </button>
+                            
+                            <button
+                              type="button"
+                              onClick={() => {
+                                exportSimRouteDetailExcel(route);
+                                onNotify(`Excel detallado de ${route.id} descargado.`);
+                              }}
+                              className="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                              title="Descargar Excel con detalle por cliente, pedidos, cajas, kilos y productos"
+                            >
+                              <FileSpreadsheet className="w-3.5 h-3.5" />
+                              Excel Ruta
+                            </button>
+
                             <button
                               type="button"
                               onClick={() => {
