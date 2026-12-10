@@ -295,7 +295,7 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
         const fetched = await fetchPedidosManualesAuditoria({
           dateFrom: today,
           dateTo: today,
-          statusScope: 'COMPLETADO',
+          statusScope: 'TODOS_VALIDOS',
           catalog: catalogIndex,
           dispatchedOrderNumbers: dispatchedSet,
         });
