@@ -1450,7 +1450,7 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
                   >
                     {sixSigmaKPIs.avgUtilizationPct}%
                   </span>
-                  <span className="text-[10px] text-neutral-400 ml-1">(meta 75–90%)</span>
+                  <span className="text-[10px] text-neutral-400 ml-1">(piso 65% · meta 80%)</span>
                 </div>
                 <div className="px-2.5 py-1 rounded-xl bg-neutral-50 border border-neutral-200">
                   <span className="text-[10px] font-bold uppercase text-neutral-500 mr-1.5">
@@ -1867,7 +1867,7 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
               const barColor =
                 route.ocupacionPct > 100
                   ? 'bg-[#C00A14]'
-                  : route.ocupacionPct < 45
+                  : route.ocupacionPct < 65
                   ? 'bg-amber-500'
                   : 'bg-emerald-600';
 
