@@ -508,7 +508,7 @@ export function useCodizulcaData() {
         )
       ),
       separateFrioSeco: (byKey.get('separate_frio_seco') || 'true') === 'true',
-      consolidateAdjacentUrban: (byKey.get('consolidate_adjacent_urban') || 'false') === 'true',
+      consolidateAdjacentUrban: (byKey.get('consolidate_adjacent_urban') || 'true') === 'true',
       originAddress:
         byKey.get('origin_address') || 'Zona Industrial, Maracaibo, Zulia, Venezuela',
     };
