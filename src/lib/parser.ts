@@ -86,9 +86,23 @@ const compiledCategoriesCache = new WeakMap<
   Array<{ categoria: string; regex: RegExp | null; fallbackUpper: string }>
 >();
 
+/**
+ * Palabras clave permanentes de cadena de frío a nivel de repositorio
+ * (garantizan que estos SKUs siempre se enruten con FRÍOS: pollos / embutidos).
+ */
+export const BUILTIN_COLD_KEYWORDS: readonly string[] = [
+  'PATATAS FRESCAS',
+  'PATATAS',
+  'PATATA',
+  'MARQUISE',
+];
+
 export function isColdProduct(desc: string, coldKeywords: string[]): boolean {
   const norm = normalizeCityKey(desc);
   if (!norm) return false;
+  for (let i = 0; i < BUILTIN_COLD_KEYWORDS.length; i++) {
+    if (norm.includes(BUILTIN_COLD_KEYWORDS[i])) return true;
+  }
   let normalizedKeywords = coldKeywordsCache.get(coldKeywords);
   if (!normalizedKeywords) {
     normalizedKeywords = coldKeywords.map((kw) => normalizeCityKey(kw)).filter((k) => k.length > 0);
@@ -133,6 +147,9 @@ export function classifyProductCategory(
     if (item.regex ? item.regex.test(norm) : norm.includes(item.fallbackUpper)) {
       return item.categoria;
     }
+  }
+  if (norm.includes('PATATA') || norm.includes('MARQUISE')) {
+    return 'CONGELADOS / PATATAS';
   }
   return 'VÍVERES / SECOS';
 }
