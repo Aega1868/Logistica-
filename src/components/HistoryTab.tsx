@@ -76,6 +76,7 @@ interface HistoryTabProps {
     novedades: EnrRutaNovedadDb[];
   }>;
   onFetchAllOrders: () => Promise<EnrPedidoDb[]>;
+  onFetchItemsByOrderIds?: (pedidoIds: number[]) => Promise<EnrPedidoItemDb[]>;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
 }
@@ -113,6 +114,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
   onDeleteRoute,
   onFetchDetail,
   onFetchAllOrders,
+  onFetchItemsByOrderIds,
   onRefresh,
   onNotify,
 }) => {
@@ -314,8 +316,17 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
     setExporting(true);
     try {
       const allOrders = await onFetchAllOrders();
-      exportHistoryExcel(filtered, allOrders);
-      onNotify('Excel de Historial de Rutas descargado.');
+      const routeIds = new Set(filtered.map((r) => r.id));
+      const relevantOrders = allOrders.filter(
+        (o) => o.ruta_id !== null && routeIds.has(o.ruta_id)
+      );
+      const items = onFetchItemsByOrderIds
+        ? await onFetchItemsByOrderIds(relevantOrders.map((o) => o.id))
+        : [];
+      exportHistoryExcel(filtered, relevantOrders, items);
+      onNotify(
+        `Excel descargado (${filtered.length} rutas · ${relevantOrders.length} pedidos · ${items.length} productos).`
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Error al exportar historial.', 'error');
     } finally {
@@ -1947,6 +1958,24 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                 >
                   <Printer className="w-3.5 h-3.5" />
                   Reporte S4us (PDF)
+                </button>
+                <button
+                  type="button"
+                  disabled={loadingDetail}
+                  onClick={() => {
+                    const safeCode = (detailRoute.codigo_registro || `RUTA_${detailRoute.id}`).replace(/[^A-Za-z0-9_-]/g, '_');
+                    exportHistoryExcel(
+                      [detailRoute],
+                      detailOrders,
+                      detailItems,
+                      `Ruta_${safeCode}_Detalle_Clientes_Productos.xlsx`
+                    );
+                    onNotify(`Excel detallado de ${detailRoute.codigo_registro} descargado.`);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Exportar Excel
                 </button>
                 <button
                   type="button"
