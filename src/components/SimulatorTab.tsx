@@ -93,6 +93,20 @@ import {
   exportS4usRoutesExcel,
   openS4usRouteReportPrintWindow,
 } from '../lib/s4usReportGenerator';
+
+import {
+  buildSellerUsualZoneMap,
+  evaluatePmOrderZoning,
+  exportPmBySellerExcel,
+  openPmBySellerPrintReport,
+} from '../lib/pmSellerReportGenerator';
+import {
+  normalizeSellerKey,
+  resolveSellerDisplayName,
+  resolveSellerSupervisor,
+} from '../lib/sellerDirectory';
+
+
 import { RouteMap } from './RouteMap';
 
 interface SimulatorTabProps {
@@ -151,6 +165,9 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
   fuelLogs = [],
   historyRoutes = [],
   zones,
+  
+  clients,
+
   catalogIndex,
   routingSettings,
   userRole,
@@ -183,6 +200,19 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
   const [lastAutoCutoffDate, setLastAutoCutoffDate] = useState<string>(
     () => localStorage.getItem('codi_last_auto_cutoff_date') || ''
   );
+  
+  const sellerZoneMap = useMemo(() => buildSellerUsualZoneMap(clients), [clients]);
+
+  // Pre-routing Seller Review & Filter Modal for Pedidos Manuales
+  const [pmPreviewData, setPmPreviewData] = useState<{
+    today: string;
+    items: Array<{ order: SimOrder; fecha: string; statusRaw: string; isBacklog: boolean }>;
+  } | null>(null);
+  const [pmSelectedSellers, setPmSelectedSellers] = useState<Set<string>>(new Set());
+  const [pmSellerSearch, setPmSellerSearch] = useState('');
+  const [pmOnlyZoneAlerts, setPmOnlyZoneAlerts] = useState(false);
+  const [expandedPmSeller, setExpandedPmSeller] = useState<string | null>(null);
+
 
   // Silent Auto-Hybrid Gemini fallback (configured in Reglas -> Parámetros)
   const geminiModel: GeminiModelId =
@@ -322,6 +352,27 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
           dispatchedOrderNumbers: dispatchedSet,
         });
 
+        const pendingItems = fetched
+          .filter((r) => !r.alreadyRouted)
+          .map((r) => ({
+            order: r.simOrder,
+            fecha: r.fecha,
+            statusRaw: r.statusRaw,
+            isBacklog: r.fecha < today,
+          }));
+        if (pendingItems.length > 0 && !triggeredBySchedule) {
+          const allSellers = new Set(
+            pendingItems.map(
+              (x) => normalizeSellerKey(resolveSellerDisplayName(x.order.vendedor)) || 'SIN VENDEDOR'
+            )
+          );
+          setPmSelectedSellers(allSellers);
+          setPmSellerSearch('');
+          setPmOnlyZoneAlerts(false);
+          setExpandedPmSeller(null);
+          setPmPreviewData({ today, items: pendingItems });
+          return;
+        }
         const pendingOrders = fetched
           .filter((r) => !r.alreadyRouted)
           .map((r) => r.simOrder);
@@ -381,6 +432,43 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
       runSimulation,
     ]
   );
+
+  const confirmImportPmFromPreview = () => {
+    if (!pmPreviewData) return;
+    const selectedItems = pmPreviewData.items.filter((x) => {
+      const k = normalizeSellerKey(resolveSellerDisplayName(x.order.vendedor)) || 'SIN VENDEDOR';
+      return pmSelectedSellers.has(k);
+    });
+    if (selectedItems.length === 0) {
+      onNotify('Selecciona al menos un vendedor para enrutar sus pedidos.', 'error');
+      return;
+    }
+    const selectedOrders = selectedItems.map((x) => x.order);
+    const backlogCount = selectedItems.filter((x) => x.isBacklog).length;
+    const today = pmPreviewData.today;
+
+    const pmBatch: LoadedBatch = {
+      id: `pm-today-${Date.now()}`,
+      fileName:
+        backlogCount > 0
+          ? `Por Facturar + Hoy PM (${today} · +${backlogCount} días ant.)`
+          : `Por Facturar + Hoy PM (${today})`,
+      mode: 'PEDIDOS_MANUALES',
+      orderCount: selectedOrders.length,
+      totalKg: +selectedOrders.reduce((a, b) => a + b.pesoKg, 0).toFixed(2),
+      warnings: [],
+      orders: selectedOrders,
+    };
+
+    const nextBatches = [...batches.filter((b) => b.mode !== 'PEDIDOS_MANUALES'), pmBatch];
+    const routeCount = runSimulation(nextBatches);
+    setPmPreviewData(null);
+    onNotify(
+      backlogCount > 0
+        ? `${selectedOrders.length} pedidos (${pmSelectedSellers.size} vendedores: ${backlogCount} días ant. + ${selectedOrders.length - backlogCount} hoy) → ${routeCount} rutas trazadas.`
+        : `${selectedOrders.length} pedidos de hoy (${pmSelectedSellers.size} vendedores) cargados desde Pedidos Manuales → ${routeCount} rutas trazadas.`
+    );
+  };
 
   // Automatic daily cutoff scheduler (default 21:00 / 9:00 PM)
   useEffect(() => {
@@ -1122,6 +1210,20 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
     }
     return filteredRoutes;
   }, [filteredRoutes, routesByIdMap, selectedMapRoute]);
+  
+
+  const activePmOrders = useMemo(() => {
+    const pmOrderNros = new Set(
+      batches
+        .filter((b) => b.mode === 'PEDIDOS_MANUALES')
+        .flatMap((b) => b.orders.map((o) => o.nroPedido))
+    );
+    if (pmOrderNros.size === 0) return [];
+    return filteredRoutes.flatMap((r) =>
+      r.orders.filter((o) => pmOrderNros.has(o.nroPedido))
+    );
+  }, [batches, filteredRoutes]);
+
 
   const totalRoutePages = Math.max(1, Math.ceil(focusedRoutesList.length / ROUTES_PER_PAGE));
   const safeRoutePage = Math.min(routeCardsPage, totalRoutePages);
@@ -1639,6 +1741,49 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
                       <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
                       Excel S4us
                     </button>
+                    
+                    {activePmOrders.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const ok = openPmBySellerPrintReport(activePmOrders, {
+                              coordinator: userName,
+                              sellerZones: sellerZoneMap,
+                              zonesByCode,
+                              subtitle: `Pedidos Manuales en rutas visibles (${activePmOrders.length} pedidos)`,
+                            });
+                            if (!ok) {
+                              onNotify(
+                                'Permite las ventanas emergentes en tu navegador para abrir el Reporte PM por Vendedor.',
+                                'error'
+                              );
+                            }
+                          }}
+                          className="px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 shadow-xs cursor-pointer transition"
+                          title="Abrir Reporte de Pedidos Manuales por Vendedor (PDF horizontal) con alertas de zonificación"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          Reporte PM ({activePmOrders.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            exportPmBySellerExcel(activePmOrders, {
+                              coordinator: userName,
+                              sellerZones: sellerZoneMap,
+                              zonesByCode,
+                            })
+                          }
+                          className="px-2.5 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition"
+                          title="Descargar Excel de Pedidos Manuales por Vendedor (con validación de zona habitual)"
+                        >
+                          <FileSpreadsheet className="w-3.5 h-3.5 text-amber-700" />
+                          Excel PM
+                        </button>
+                      </>
+                    )}
+
                     
                     {canOperate && (
                       <button
@@ -3653,6 +3798,417 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
                 >
                   Agregar seleccionados ({selectedOrders.length})
                 </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Modal: Cotejo Previo de Pedidos Manuales por Vendedor */}
+      {pmPreviewData && (() => {
+        type SellerGroup = {
+          sellerKey: string;
+          display: string;
+          supervisor: string;
+          usualLabel: string;
+          items: Array<{
+            order: SimOrder;
+            fecha: string;
+            statusRaw: string;
+            isBacklog: boolean;
+            check: { alert: boolean; reason: string; usualLabel: string };
+          }>;
+          totalCajas: number;
+          totalKg: number;
+          backlogCount: number;
+          alertCount: number;
+          zonesDetected: string[];
+        };
+
+        const gMap = new Map<string, SellerGroup>();
+        for (const it of pmPreviewData.items) {
+          const display = resolveSellerDisplayName(it.order.vendedor) || 'SIN VENDEDOR';
+          const sellerKey = normalizeSellerKey(display) || 'SIN VENDEDOR';
+          const check = evaluatePmOrderZoning(it.order, sellerZoneMap);
+          let grp = gMap.get(sellerKey);
+          if (!grp) {
+            grp = {
+              sellerKey,
+              display,
+              supervisor: resolveSellerSupervisor(display),
+              usualLabel: check.usualLabel,
+              items: [],
+              totalCajas: 0,
+              totalKg: 0,
+              backlogCount: 0,
+              alertCount: 0,
+              zonesDetected: [],
+            };
+            gMap.set(sellerKey, grp);
+          }
+          grp.items.push({ ...it, check });
+          grp.totalCajas += Number(it.order.cajas) || 0;
+          grp.totalKg += Number(it.order.pesoKg) || 0;
+          if (it.isBacklog) grp.backlogCount += 1;
+          if (check.alert) grp.alertCount += 1;
+          if (it.order.zonaCodigo && !grp.zonesDetected.includes(it.order.zonaCodigo)) {
+            grp.zonesDetected.push(it.order.zonaCodigo);
+          }
+        }
+
+        const allGroups = Array.from(gMap.values()).sort(
+          (a, b) => b.alertCount - a.alertCount || a.display.localeCompare(b.display)
+        );
+        const totalAlerts = allGroups.reduce((s, g) => s + g.alertCount, 0);
+        const totalBacklog = pmPreviewData.items.filter((x) => x.isBacklog).length;
+        const totalBoxesAll = pmPreviewData.items.reduce((s, x) => s + (Number(x.order.cajas) || 0), 0);
+        const totalKgAll = pmPreviewData.items.reduce((s, x) => s + (Number(x.order.pesoKg) || 0), 0);
+
+        const q = normSearch(pmSellerSearch);
+        const visibleGroups = allGroups.filter((g) => {
+          if (pmOnlyZoneAlerts && g.alertCount === 0) return false;
+          if (!q) return true;
+          return (
+            normSearch(g.display).includes(q) ||
+            normSearch(g.supervisor).includes(q) ||
+            g.zonesDetected.some((z) => normSearch(z).includes(q)) ||
+            g.items.some(
+              (x) =>
+                normSearch(x.order.nroPedido).includes(q) ||
+                normSearch(x.order.cliente).includes(q) ||
+                normSearch(x.order.displayCity).includes(q)
+            )
+          );
+        });
+
+        const selectedOrders = pmPreviewData.items
+          .filter((x) => {
+            const k = normalizeSellerKey(resolveSellerDisplayName(x.order.vendedor)) || 'SIN VENDEDOR';
+            return pmSelectedSellers.has(k);
+          })
+          .map((x) => x.order);
+
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+            <div className="bg-white rounded-2xl border border-neutral-200 max-w-5xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+              <div className="bg-[#0D0F12] text-white px-5 py-3.5 flex items-center justify-between border-b-2 border-[#C00A14]">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Users className="w-4 h-4 text-[#E53935]" />
+                    <h3 className="font-extrabold text-sm sm:text-base">
+                      Cotejo de Pedidos Manuales por Vendedor ({pmPreviewData.today})
+                    </h3>
+                  </div>
+                  <p className="text-[11px] text-neutral-300 mt-0.5">
+                    Revisa vendedores y alertas de zonificación antes de enrutar junto con S4us.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPmPreviewData(null)}
+                  className="text-neutral-400 hover:text-white cursor-pointer p-1"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* KPI Summary Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 px-5 py-3 bg-neutral-50 border-b border-neutral-200 text-xs">
+                <div className="bg-white rounded-xl border border-neutral-200 px-3 py-2">
+                  <div className="text-[10px] font-bold uppercase text-neutral-500">Pedidos PM</div>
+                  <div className="font-extrabold text-[#0D0F12]">
+                    {pmPreviewData.items.length}
+                    {totalBacklog > 0 && (
+                      <span className="text-[10px] font-semibold text-amber-700 ml-1">
+                        ({totalBacklog} ant. + {pmPreviewData.items.length - totalBacklog} hoy)
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="bg-white rounded-xl border border-neutral-200 px-3 py-2">
+                  <div className="text-[10px] font-bold uppercase text-neutral-500">Vendedores</div>
+                  <div className="font-extrabold text-[#0D0F12]">
+                    {pmSelectedSellers.size} / {allGroups.length} sel.
+                  </div>
+                </div>
+                <div className="bg-white rounded-xl border border-neutral-200 px-3 py-2">
+                  <div className="text-[10px] font-bold uppercase text-neutral-500">Total Cajas</div>
+                  <div className="font-extrabold text-[#0D0F12]">{totalBoxesAll.toFixed(1)} cj</div>
+                </div>
+                <div className="bg-white rounded-xl border border-neutral-200 px-3 py-2">
+                  <div className="text-[10px] font-bold uppercase text-neutral-500">Total Kilos</div>
+                  <div className="font-extrabold text-[#0D0F12]">{totalKgAll.toFixed(1)} kg</div>
+                </div>
+                <div
+                  className={`rounded-xl border px-3 py-2 ${
+                    totalAlerts > 0
+                      ? 'bg-amber-50 border-amber-300 text-amber-900'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  }`}
+                >
+                  <div className="text-[10px] font-bold uppercase">Alertas Zona</div>
+                  <div className="font-extrabold">
+                    {totalAlerts > 0 ? `⚠️ ${totalAlerts} revisar` : '0 (Todo OK)'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Controls Bar */}
+              <div className="px-5 py-2.5 border-b border-neutral-200 flex flex-wrap items-center justify-between gap-2 bg-white">
+                <div className="relative flex-1 min-w-[220px]">
+                  <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={pmSellerSearch}
+                    onChange={(e) => setPmSellerSearch(e.target.value)}
+                    placeholder="Buscar vendedor, supervisor, cliente, pedido o zona..."
+                    className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-neutral-300 text-xs focus:outline-none focus:border-[#C00A14]"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPmSelectedSellers(new Set(allGroups.map((g) => g.sellerKey)))}
+                    className="px-2.5 py-1.5 rounded-lg border border-neutral-300 bg-white hover:bg-neutral-100 text-[11px] font-bold text-[#0D0F12] cursor-pointer"
+                  >
+                    Todos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPmSelectedSellers(new Set())}
+                    className="px-2.5 py-1.5 rounded-lg border border-neutral-300 bg-white hover:bg-neutral-100 text-[11px] font-bold text-neutral-700 cursor-pointer"
+                  >
+                    Ninguno
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPmOnlyZoneAlerts((v) => !v)}
+                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${
+                      pmOnlyZoneAlerts
+                        ? 'bg-amber-600 text-white border-amber-700'
+                        : 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                    }`}
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    Solo con alerta de zona ({totalAlerts})
+                  </button>
+                </div>
+              </div>
+
+              {/* Seller Groups List */}
+              <div className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-neutral-50">
+                {visibleGroups.map((g) => {
+                  const isChecked = pmSelectedSellers.has(g.sellerKey);
+                  const isExpanded = expandedPmSeller === g.sellerKey;
+                  return (
+                    <div
+                      key={g.sellerKey}
+                      className={`rounded-xl border bg-white overflow-hidden transition ${
+                        g.alertCount > 0 ? 'border-amber-300' : 'border-neutral-200'
+                      }`}
+                    >
+                      <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <label className="flex items-center gap-2.5 cursor-pointer flex-1 min-w-[240px]">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => {
+                              setPmSelectedSellers((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(g.sellerKey)) next.delete(g.sellerKey);
+                                else next.add(g.sellerKey);
+                                return next;
+                              });
+                            }}
+                            className="w-4 h-4 accent-[#C00A14]"
+                          />
+                          <div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-extrabold text-xs sm:text-sm text-[#0D0F12]">
+                                {g.display}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-neutral-100 text-[10px] font-bold text-neutral-700">
+                                Sup: {g.supervisor}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-[10px] font-bold text-sky-800">
+                                Habitual: {g.usualLabel}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-neutral-600 mt-0.5 flex flex-wrap items-center gap-2">
+                              <span>
+                                <b>{g.items.length}</b> ped.
+                              </span>
+                              <span>·</span>
+                              <span>
+                                <b>{g.totalCajas.toFixed(1)}</b> cj
+                              </span>
+                              <span>·</span>
+                              <span>
+                                <b>{g.totalKg.toFixed(1)}</b> kg
+                              </span>
+                              <span>·</span>
+                              <span>Zonas: {g.zonesDetected.sort().join(', ') || 'N/A'}</span>
+                              {g.backlogCount > 0 && (
+                                <span className="text-amber-700 font-semibold">
+                                  ({g.backlogCount} días ant.)
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </label>
+
+                        <div className="flex items-center gap-2">
+                          {g.alertCount > 0 ? (
+                            <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-extrabold inline-flex items-center gap-1">
+                              <AlertTriangle className="w-3 h-3" />
+                              {g.alertCount} alerta{g.alertCount === 1 ? '' : 's'}
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold inline-flex items-center gap-1">
+                              <CheckCircle2 className="w-3 h-3" />
+                              Zona OK
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedPmSeller((prev) =>
+                                prev === g.sellerKey ? null : g.sellerKey
+                              )
+                            }
+                            className="px-2 py-1 rounded-lg border border-neutral-200 hover:bg-neutral-100 text-[11px] font-bold text-neutral-700 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            {isExpanded ? (
+                              <>
+                                Ocultar <ChevronUp className="w-3.5 h-3.5" />
+                              </>
+                            ) : (
+                              <>
+                                Ver pedidos <ChevronDown className="w-3.5 h-3.5" />
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="border-t border-neutral-200 overflow-x-auto bg-neutral-50/70">
+                          <table className="w-full text-left text-[11px]">
+                            <thead className="bg-neutral-100 text-neutral-600 uppercase text-[10px]">
+                              <tr>
+                                <th className="px-3 py-1.5">Pedido</th>
+                                <th className="px-3 py-1.5">Fecha</th>
+                                <th className="px-3 py-1.5">Cliente</th>
+                                <th className="px-3 py-1.5">Ciudad</th>
+                                <th className="px-3 py-1.5">Zona</th>
+                                <th className="px-3 py-1.5 text-right">Cajas</th>
+                                <th className="px-3 py-1.5 text-right">Kg</th>
+                                <th className="px-3 py-1.5">Validación Zona</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-neutral-200">
+                              {g.items.map((x) => (
+                                <tr
+                                  key={x.order.nroPedido}
+                                  className={x.check.alert ? 'bg-amber-50/80' : 'bg-white'}
+                                >
+                                  <td className="px-3 py-1.5 font-mono font-bold">
+                                    {x.order.nroPedido}
+                                  </td>
+                                  <td className="px-3 py-1.5 whitespace-nowrap">
+                                    {x.fecha}
+                                    {x.isBacklog && (
+                                      <span className="ml-1 px-1 rounded bg-amber-100 text-amber-800 text-[9px] font-bold">
+                                        ANT
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="px-3 py-1.5">{x.order.cliente}</td>
+                                  <td className="px-3 py-1.5">{x.order.displayCity}</td>
+                                  <td className="px-3 py-1.5 font-bold">
+                                    {x.order.zonaCodigo || 'Z-99'}
+                                  </td>
+                                  <td className="px-3 py-1.5 text-right">{x.order.cajas}</td>
+                                  <td className="px-3 py-1.5 text-right font-bold">
+                                    {x.order.pesoKg.toFixed(1)}
+                                  </td>
+                                  <td
+                                    className={`px-3 py-1.5 font-semibold ${
+                                      x.check.alert ? 'text-amber-800' : 'text-emerald-700'
+                                    }`}
+                                  >
+                                    {x.check.alert ? `⚠️ ${x.check.reason}` : '✓ OK'}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                {visibleGroups.length === 0 && (
+                  <div className="text-center py-8 text-xs text-neutral-500">
+                    No hay vendedores que coincidan con el filtro actual.
+                  </div>
+                )}
+              </div>
+
+              {/* Modal Footer */}
+              <div className="px-5 py-3 bg-white border-t border-neutral-200 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs text-neutral-600">
+                  Seleccionados: <b>{selectedOrders.length}</b> pedidos de{' '}
+                  <b>{pmSelectedSellers.size}</b> vendedores
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={selectedOrders.length === 0}
+                    onClick={() => {
+                      const ok = openPmBySellerPrintReport(selectedOrders, {
+                        coordinator: userName,
+                        sellerZones: sellerZoneMap,
+                        zonesByCode,
+                        subtitle: `Pre-cotejo Pedidos Manuales (${pmPreviewData.today} · ${selectedOrders.length} pedidos)`,
+                      });
+                      if (!ok) {
+                        onNotify(
+                          'Permite las ventanas emergentes en tu navegador para abrir el Reporte PM.',
+                          'error'
+                        );
+                      }
+                    }}
+                    className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    Reporte PM (PDF)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedOrders.length === 0}
+                    onClick={() =>
+                      exportPmBySellerExcel(selectedOrders, {
+                        coordinator: userName,
+                        sellerZones: sellerZoneMap,
+                        zonesByCode,
+                      })
+                    }
+                    className="px-3 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 disabled:opacity-50 text-amber-900 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-amber-700" />
+                    Excel PM (Vendedor)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedOrders.length === 0}
+                    onClick={confirmImportPmFromPreview}
+                    className="px-4 py-2 rounded-xl bg-[#C00A14] hover:bg-[#9B070F] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-md cursor-pointer"
+                  >
+                    <Route className="w-3.5 h-3.5" />
+                    Enrutar Seleccionados con S4us ({selectedOrders.length} ped.)
+                  </button>
+                </div>
               </div>
             </div>
           </div>
