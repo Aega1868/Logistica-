@@ -377,6 +377,12 @@ export interface ParsedOrderItem {
   sinFacturarCajas?: number;
   sinFacturarUnidades?: number;
   estimatedWeight?: boolean;
+  
+  unidadMedida?: string;
+  cantidadSolicitada?: number;
+  cantidadDespachada?: number;
+  precioUnitario?: number;
+
 }
 
 export interface SimOrder {
@@ -408,7 +414,17 @@ export interface SimOrder {
   rifCedula?: string;
   telefono?: string;
   tipoCliente?: string;
-  items: ParsedOrderItem[];
+  
+    pmFecha?: string;
+  pmStatus?: string;
+  pmSucursal?: string;
+  pmSupervisor?: string;
+  pmChofer?: string;
+  pmObservaciones?: string;
+  pmCxcNote?: string;
+  pmFactNote?: string;
+  pmCreatedAt?: string;
+items: ParsedOrderItem[];
 }
 
 export interface StopDeliveryWindow {
