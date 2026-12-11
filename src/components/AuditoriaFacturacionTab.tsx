@@ -414,7 +414,7 @@ export const AuditoriaFacturacionTab: React.FC<AuditoriaFacturacionTabProps> = (
       onNotify('Selecciona al menos un pedido facturado para trazar la ruta.', 'error');
       return;
     }
-    const labelRange = dateFrom === dateTo ? dateFrom : `${dateFrom} a ${dateTo}`;
+    const labelRange = !dateFrom && !dateTo ? 'Por Facturar (Acumulado)' : dateFrom === dateTo ? dateFrom : `${dateFrom} a ${dateTo}`;
     const batch: LoadedBatch = {
       id: `pm-audit-${Date.now()}`,
       fileName: `Auditoría Facturación PM (${labelRange})`,
@@ -558,7 +558,22 @@ export const AuditoriaFacturacionTab: React.FC<AuditoriaFacturacionTabProps> = (
             <span className="text-[11px] font-bold uppercase text-neutral-500 flex items-center gap-1 mr-1">
               <Calendar className="w-3.5 h-3.5 text-[#C00A14]" /> Período rápido:
             </span>
-            {[
+                        <button
+              type="button"
+              onClick={() => {
+                setDateFrom('');
+                setDateTo('');
+                setStatusScope('PENDIENTE_FACTURACION');
+              }}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                dateFrom === '' && dateTo === '' && statusScope === 'PENDIENTE_FACTURACION'
+                  ? 'bg-[#C00A14] text-white shadow-xs'
+                  : 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
+              }`}
+            >
+              Todos Por Facturar (Acum.)
+            </button>
+{[
               { label: `Hoy (${todayIso()})`, from: todayIso(), to: todayIso() },
               { label: 'Ayer', from: daysAgoIso(1), to: daysAgoIso(1) },
               { label: 'Últimos 3 días', from: daysAgoIso(2), to: todayIso() },
