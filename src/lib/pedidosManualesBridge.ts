@@ -290,7 +290,7 @@ export async function fetchPedidosManualesAuditoria(params: {
 }): Promise<AuditBillingOrder[]> {
   const client = getReadOnlyPmClient();
   const REPORT_COLUMNS =
-    'id, numero_pedido, cliente, id_cliente, ruta, supervisor, chofer, observaciones, fecha, total_pedido, monto_pedido, status, sucursal, articulos, raw_order, created_at';
+    'id, numero_pedido, cliente, id_cliente, ruta, supervisor, chofer, observaciones, fecha, total_pedido, monto_pedido, status, sucursal, articulos, raw_order, created_at, cxc_note, fact_note';
 
   // Fetch recent orders cleanly in pages (read-only)
   const allRows: Record<string, unknown>[] = [];
@@ -515,12 +515,24 @@ export async function fetchPedidosManualesAuditoria(params: {
       }
 
       const cold = isColdProduct(desc, params.catalog.coldKeywords);
-      const itemTotal = precio > 0 ? roundTo(precio * qty, 2) : roundTo(Number(it.subtotal ?? it.total ?? 0), 2);
+      const cantDesp = Number(it.cantidad_despachada ?? 0);
+      const rawSubTotal = Number(it.sub_total ?? it.subtotal ?? it.total ?? 0);
+      const itemTotal = precio > 0 ? roundTo(precio * qty, 2) : roundTo(rawSubTotal, 2);
+      const precioUnitario =
+        precio > 0
+          ? roundTo(precio, 4)
+          : qty > 0 && itemTotal > 0
+            ? roundTo(itemTotal / qty, 4)
+            : 0;
       items.push({
         codigo,
         descripcion: desc || `SKU ${codigo}`,
         categoria: classifyProductCategory(desc, params.catalog.categories),
         perfilTermico: cold ? 'FRIO' : 'SECO',
+        unidadMedida: unitNorm,
+        cantidadSolicitada: +Number(qty || 0).toFixed(2),
+        cantidadDespachada: +Number(cantDesp || 0).toFixed(2),
+        precioUnitario,
         cajas: +cajas.toFixed(2),
         unidades: Math.round(unidades),
         pesoKg: +kilos.toFixed(3),
@@ -553,10 +565,15 @@ export async function fetchPedidosManualesAuditoria(params: {
       params.catalog
     );
 
+    const itemsTotalSum = roundTo(
+      items.reduce((acc, it) => acc + Number(it.total || 0), 0),
+      2
+    );
     const totalPedido = roundTo(
       Number(row.total_pedido ?? row.monto_pedido ?? rawOrd.total_pedido ?? 0),
       2
     );
+    const effectiveTotalPedido = totalPedido > 0 ? totalPedido : itemsTotalSum;
 
     const simOrder: SimOrder = {
       nroPedido,
@@ -571,7 +588,9 @@ export async function fetchPedidosManualesAuditoria(params: {
       corridorOrder: loc.corridorOrder,
       cajas: Math.max(1, Math.round(totalCajas)),
       pesoKg: roundTo(totalKg, 2),
-      totalPedido,
+      subtotalPedido: effectiveTotalPedido,
+      impuestoPedido: 0,
+      totalPedido: effectiveTotalPedido,
       perfilTermico,
       rutaAsignada: '',
       esOutlier: false,
@@ -582,6 +601,15 @@ export async function fetchPedidosManualesAuditoria(params: {
       rifCedula: loc.rifCedula,
       telefono: loc.telefono,
       tipoCliente: loc.tipoCliente,
+      pmFecha: fecha,
+      pmStatus: statusRaw,
+      pmSucursal: sucursal,
+      pmSupervisor: String(row.supervisor || rawOrd.supervisor || '').trim(),
+      pmChofer: String(row.chofer || rawOrd.chofer || '').trim(),
+      pmObservaciones: observaciones,
+      pmCxcNote: String(row.cxc_note || '').trim(),
+      pmFactNote: String(row.fact_note || '').trim(),
+      pmCreatedAt: String(row.created_at || ''),
       items,
     };
 
