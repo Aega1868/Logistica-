@@ -284,6 +284,7 @@ export async function fetchPedidosManualesAuditoria(params: {
   dateFrom: string;
   dateTo: string;
   statusScope: AuditStatusScope;
+  includeAllPendingFacturacion?: boolean;
   catalog: CatalogIndex;
   dispatchedOrderNumbers: Set<string>;
 }): Promise<AuditBillingOrder[]> {
@@ -365,6 +366,24 @@ export async function fetchPedidosManualesAuditoria(params: {
     from += pageSize;
   }
 
+  // Traer TODOS los pedidos en PENDIENTE_FACTURACION sin límite de fecha (rezagados de días anteriores)
+  if (params.includeAllPendingFacturacion && createdAtFloorIso) {
+    let pFrom = 0;
+    while (pFrom < 2000) {
+      const res = await client
+        .from('orders')
+        .select(REPORT_COLUMNS)
+        .eq('status', 'PENDIENTE_FACTURACION')
+        .order('created_at', { ascending: false })
+        .range(pFrom, pFrom + pageSize - 1);
+      if (res.error) throw new Error(`Error leyendo pendientes por facturar: ${res.error.message}`);
+      const pBatch = (res.data || []) as Record<string, unknown>[];
+      allRows.push(...pBatch);
+      if (pBatch.length < pageSize) break;
+      pFrom += pageSize;
+    }
+  }
+
   const results: AuditBillingOrder[] = [];
   const seenNro = new Set<string>();
 
@@ -376,8 +395,14 @@ export async function fetchPedidosManualesAuditoria(params: {
         : {};
 
     const fecha = normalizeDateIso(row.fecha || rawOrd.fecha, row.created_at);
-    if (params.dateFrom && (!fecha || fecha < params.dateFrom)) continue;
-    if (params.dateTo && (!fecha || fecha > params.dateTo)) continue;
+    const rowStatusPre = String(row.status || '').trim().toUpperCase();
+    const keepAllDatesPending =
+      Boolean(params.includeAllPendingFacturacion) &&
+      rowStatusPre === 'PENDIENTE_FACTURACION';
+    if (!keepAllDatesPending) {
+      if (params.dateFrom && (!fecha || fecha < params.dateFrom)) continue;
+      if (params.dateTo && (!fecha || fecha > params.dateTo)) continue;
+    }
 
     const nroPedido =
       String(row.numero_pedido || rawOrd.numero_pedido || '').trim() ||
