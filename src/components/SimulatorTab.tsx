@@ -315,6 +315,9 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
           dateFrom: today,
           dateTo: today,
           statusScope: 'TODOS_VALIDOS',
+          
+          includeAllPendingFacturacion: true,
+
           catalog: catalogIndex,
           dispatchedOrderNumbers: dispatchedSet,
         });
@@ -322,6 +325,9 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
         const pendingOrders = fetched
           .filter((r) => !r.alreadyRouted)
           .map((r) => r.simOrder);
+        
+        const backlogCount = fetched.filter((r) => !r.alreadyRouted && r.fecha < today).length;
+
 
         if (pendingOrders.length === 0) {
           onNotify(
@@ -337,7 +343,9 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
           id: `pm-today-${Date.now()}`,
           fileName: triggeredBySchedule
             ? `Cierre Auto ${autoCutoffTime} PM (${today})`
-            : `Facturados Hoy PM (${today})`,
+                        : backlogCount > 0
+              ? `Por Facturar + Hoy PM (${today} · +${backlogCount} días ant.)`
+              : `Por Facturar + Hoy PM (${today})`,
           mode: 'PEDIDOS_MANUALES',
           orderCount: pendingOrders.length,
           totalKg: +pendingOrders.reduce((a, b) => a + b.pesoKg, 0).toFixed(2),
@@ -349,8 +357,10 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
         const routeCount = runSimulation(nextBatches);
         onNotify(
           triggeredBySchedule
-            ? `Cierre automático ${autoCutoffTime}: ${pendingOrders.length} pedidos facturados enrutados en ${routeCount} rutas.`
-            : `${pendingOrders.length} pedidos facturados de hoy cargados desde Pedidos Manuales → ${routeCount} rutas trazadas.`
+                        ? `Cierre automático ${autoCutoffTime}: ${pendingOrders.length} pedidos enrutados en ${routeCount} rutas.`
+            : backlogCount > 0
+              ? `${pendingOrders.length} pedidos cargados (${backlogCount} por facturar de días anteriores + ${pendingOrders.length - backlogCount} de hoy) → ${routeCount} rutas trazadas.`
+              : `${pendingOrders.length} pedidos de hoy cargados desde Pedidos Manuales → ${routeCount} rutas trazadas.`
         );
       } catch (err) {
         onNotify(
@@ -1346,8 +1356,8 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncingPm ? 'animate-spin' : ''}`} />
                 {syncingPm
-                  ? 'Importando facturados...'
-                  : 'Enrutar Facturados de Hoy (Pedidos Manuales)'}
+                                    ? 'Importando pedidos...'
+                  : 'Enrutar Por Facturar + Hoy (Pedidos Manuales)'}
               </button>
               <button
                 type="button"
