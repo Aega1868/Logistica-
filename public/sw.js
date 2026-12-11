@@ -1,5 +1,5 @@
 // Service Worker — Codizulca Enrutador & App Offline de Choferes (iOS + Android)
-const APP_CACHE = 'codizulca-app-v3';
+const APP_CACHE = 'codizulca-app-v4';
 const TILE_CACHE = 'codizulca-osm-tiles-v1';
 const MAX_CACHED_TILES = 450;
 
