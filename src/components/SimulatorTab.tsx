@@ -28,6 +28,9 @@ import {
   Users,
   Fuel,
   Gauge,
+  
+  Route,
+
 } from 'lucide-react';
 import type {
   EnrCamion,
