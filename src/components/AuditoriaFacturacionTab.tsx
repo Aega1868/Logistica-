@@ -106,7 +106,7 @@ export const AuditoriaFacturacionTab: React.FC<AuditoriaFacturacionTabProps> = (
   const configured = isPedidosManualesConfigured();
   const [dateFrom, setDateFrom] = useState<string>(todayIso);
   const [dateTo, setDateTo] = useState<string>(todayIso);
-  const [statusScope, setStatusScope] = useState<AuditStatusScope>('TODOS_VALIDOS');
+  const [statusScope, setStatusScope] = useState<AuditStatusScope>('APROBADOS');
   const [search, setSearch] = useState('');
   const [selectedSucursales, setSelectedSucursales] = useState<string[]>([]);
   const [selectedVendors, setSelectedVendors] = useState<string[]>([]);
@@ -646,9 +646,10 @@ export const AuditoriaFacturacionTab: React.FC<AuditoriaFacturacionTabProps> = (
               onChange={(e) => setStatusScope(e.target.value as AuditStatusScope)}
               className="w-full px-2.5 py-1.5 rounded-xl border border-neutral-300 bg-white text-xs font-bold"
             >
-              <option value="COMPLETADO">Solo Facturados (Cierre Diario)</option>
-              <option value="PENDIENTE_FACTURACION">Pendiente por Facturar (Pre-corte)</option>
-              <option value="TODOS_VALIDOS">Todos los Válidos (Sin Rechazados)</option>
+              <option value="APROBADOS">Solo Aprobados CxC (Por Facturar + Facturados)</option>
+              <option value="PENDIENTE_FACTURACION">Solo Pendiente por Facturar (Aprobados CxC)</option>
+              <option value="COMPLETADO">Solo Facturados (Cierre Diario)</option>              
+              <option value="TODOS_VALIDOS">Incluir Pendiente CxC (Sin Aprobar)</option>
             </select>
           </div>
           <div>
