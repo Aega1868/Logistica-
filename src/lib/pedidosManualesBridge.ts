@@ -48,7 +48,11 @@ function getReadOnlyPmClient(): SupabaseClient {
   return pmClient;
 }
 
-export type AuditStatusScope = 'COMPLETADO' | 'PENDIENTE_FACTURACION' | 'TODOS_VALIDOS';
+export type AuditStatusScope =
+  | 'APROBADOS'
+  | 'COMPLETADO'
+  | 'PENDIENTE_FACTURACION'
+  | 'TODOS_VALIDOS';
 
 export interface AuditBillingOrder {
   pmId: string;
@@ -299,7 +303,9 @@ export async function fetchPedidosManualesAuditoria(params: {
 
   // Apply server-side status filter to minimize egress & latency
   const statuses =
-    params.statusScope === 'COMPLETADO'
+    params.statusScope === 'APROBADOS'
+      ? ['COMPLETADO', 'PENDIENTE_FACTURACION']
+      : params.statusScope === 'COMPLETADO'
       ? ['COMPLETADO']
       : params.statusScope === 'PENDIENTE_FACTURACION'
       ? ['PENDIENTE_FACTURACION']
