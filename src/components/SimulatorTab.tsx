@@ -347,7 +347,7 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
         const fetched = await fetchPedidosManualesAuditoria({
           dateFrom: today,
           dateTo: today,
-          statusScope: 'TODOS_VALIDOS',
+          statusScope: 'APROBADOS',
           
           includeAllPendingFacturacion: true,
 
@@ -1462,7 +1462,7 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
                 <RefreshCw className={`w-3.5 h-3.5 ${syncingPm ? 'animate-spin' : ''}`} />
                 {syncingPm
                                     ? 'Importando pedidos...'
-                  : 'Enrutar Por Facturar + Hoy (Pedidos Manuales)'}
+                  : 'Enrutar Aprobados CxC (Pedidos Manuales)'}
               </button>
               <button
                 type="button"
@@ -3903,7 +3903,7 @@ export const SimulatorTab: React.FC<SimulatorTabProps> = ({
                     </h3>
                   </div>
                   <p className="text-[11px] text-neutral-300 mt-0.5">
-                    Revisa vendedores y alertas de zonificación antes de enrutar junto con S4us.
+                    ✓ Solo pedidos aprobados por CxC (Por Facturar + Facturados · excluye Pendiente CxC y Rechazados). Revisa vendedores y alertas de zonificación antes de enrutar junto con S4us.
                   </p>
                 </div>
                 <button
