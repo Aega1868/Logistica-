@@ -1,11 +1,29 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
+const ALLOWED_ORIGINS = (Deno.env.get("ALLOWED_ORIGINS") || "")
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+function buildCorsHeaders(req: Request): Record<string, string> {
+  const origin = req.headers.get("Origin") || "";
+  const allowOrigin =
+    ALLOWED_ORIGINS.length === 0
+      ? "*"
+      : ALLOWED_ORIGINS.includes(origin)
+        ? origin
+        : ALLOWED_ORIGINS[0];
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Origin": allowOrigin,
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+  };
+  if (ALLOWED_ORIGINS.length > 0) {
+    headers["Vary"] = "Origin";
+  }
+  return headers;
+}
 
 const VALID_ROLES = new Set([
   "MASTER",
@@ -14,14 +32,34 @@ const VALID_ROLES = new Set([
   "CONSULTA_ALMACEN",
 ]);
 
-function jsonResponse(body: Record<string, unknown>, status = 200): Response {
+function jsonResponse(
+  req: Request,
+  body: Record<string, unknown>,
+  status = 200
+): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
-      ...CORS_HEADERS,
+      ...buildCorsHeaders(req),
       "Content-Type": "application/json; charset=utf-8",
     },
   });
+}
+
+async function mergeAppMetadataRole(
+  supabaseAdmin: ReturnType<typeof createClient>,
+  authUserId: string,
+  rol: string
+): Promise<Record<string, unknown>> {
+  const { data, error } = await supabaseAdmin.auth.admin.getUserById(authUserId);
+  if (error) {
+    throw new Error(`Error leyendo metadatos de Auth: ${error.message}`);
+  }
+  const current =
+    data?.user?.app_metadata && typeof data.user.app_metadata === "object"
+      ? (data.user.app_metadata as Record<string, unknown>)
+      : {};
+  return { ...current, rol };
 }
 
 async function findAuthUserByEmail(
@@ -45,23 +83,23 @@ async function findAuthUserByEmail(
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: CORS_HEADERS });
+    return new Response("ok", { headers: buildCorsHeaders(req) });
   }
   if (req.method !== "POST") {
-    return jsonResponse({ error: "Método no permitido. Usa POST." }, 405);
+    return jsonResponse(req, { error: "Método no permitido. Usa POST." }, 405);
   }
 
   try {
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
     if (!supabaseUrl || !serviceRoleKey) {
-      return jsonResponse({ error: "Faltan variables internas de Supabase en Edge Function." }, 500);
+      return jsonResponse(req, { error: "Faltan variables internas de Supabase en Edge Function." }, 500);
     }
 
     const authHeader = req.headers.get("Authorization") || "";
     const token = authHeader.replace(/^Bearer\s+/i, "").trim();
     if (!token) {
-      return jsonResponse({ error: "Token de autenticación requerido." }, 401);
+      return jsonResponse(req, { error: "Token de autenticación requerido." }, 401);
     }
 
     const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
@@ -70,7 +108,7 @@ Deno.serve(async (req: Request) => {
 
     const { data: callerAuth, error: callerAuthErr } = await supabaseAdmin.auth.getUser(token);
     if (callerAuthErr || !callerAuth?.user) {
-      return jsonResponse({ error: "Sesión inválida o expirada. Vuelve a iniciar sesión." }, 401);
+      return jsonResponse(req, { error: "Sesión inválida o expirada. Vuelve a iniciar sesión." }, 401);
     }
 
     const callerId = callerAuth.user.id;
@@ -78,10 +116,27 @@ Deno.serve(async (req: Request) => {
     const action = String(payload.action || "").trim();
 
     // -------------------------------------------------------------------------
-    // Action 1: Any authenticated user marks provisional password resolved
+    // Action 1: Any active authenticated user resolves provisional password prompt
+    // or records clave_cambiada_at after changing their own password in Auth
     // -------------------------------------------------------------------------
     if (action === "resolve_provisional_password") {
       const changed = Boolean(payload.changed);
+      const { data: currentRow, error: curErr } = await supabaseAdmin
+        .from("enr_usuarios")
+        .select("*")
+        .eq("auth_user_id", callerId)
+        .maybeSingle();
+
+      if (curErr || !currentRow) {
+        return jsonResponse(req, { error: "Perfil de usuario no encontrado." }, 404);
+      }
+      if (!currentRow.activo) {
+        return jsonResponse(req, { error: "Usuario inactivo." }, 403);
+      }
+      if (!changed && !currentRow.debe_cambiar_clave) {
+        return jsonResponse(req, { ok: true, user: currentRow });
+      }
+
       const nowIso = new Date().toISOString();
       const updatePatch: Record<string, unknown> = {
         debe_cambiar_clave: false,
@@ -96,12 +151,12 @@ Deno.serve(async (req: Request) => {
         .update(updatePatch)
         .eq("auth_user_id", callerId)
         .select("*")
-        .maybeSingle();
+        .single();
 
       if (updErr) {
-        return jsonResponse({ error: `No se pudo actualizar estado de clave: ${updErr.message}` }, 400);
+        return jsonResponse(req, { error: `No se pudo actualizar estado de clave: ${updErr.message}` }, 400);
       }
-      return jsonResponse({ ok: true, user: updated });
+      return jsonResponse(req, { ok: true, user: updated });
     }
 
     // -------------------------------------------------------------------------
@@ -115,6 +170,7 @@ Deno.serve(async (req: Request) => {
 
     if (profileErr || !callerProfile || !callerProfile.activo || callerProfile.rol !== "MASTER") {
       return jsonResponse(
+        req,
         { error: "Acceso denegado: solo un usuario MASTER activo puede gestionar credenciales." },
         403
       );
@@ -128,10 +184,11 @@ Deno.serve(async (req: Request) => {
       const provisionalPassword = String(payload.provisionalPassword || "");
 
       if (!Number.isFinite(userId) || userId <= 0) {
-        return jsonResponse({ error: "ID de usuario inválido." }, 400);
+        return jsonResponse(req, { error: "ID de usuario inválido." }, 400);
       }
       if (provisionalPassword.length < 8) {
         return jsonResponse(
+          req,
           { error: "La contraseña provisional debe tener al menos 8 caracteres." },
           400
         );
@@ -144,12 +201,12 @@ Deno.serve(async (req: Request) => {
         .maybeSingle();
 
       if (targetErr || !targetRow) {
-        return jsonResponse({ error: "Usuario no encontrado en enr_usuarios." }, 404);
+        return jsonResponse(req, { error: "Usuario no encontrado en enr_usuarios." }, 404);
       }
 
       const email = String(targetRow.email || "").trim().toLowerCase();
       if (!email) {
-        return jsonResponse({ error: "El usuario no tiene un correo corporativo registrado." }, 400);
+        return jsonResponse(req, { error: "El usuario no tiene un correo corporativo registrado." }, 400);
       }
 
       let authUserId: string | null = targetRow.auth_user_id || null;
@@ -161,14 +218,20 @@ Deno.serve(async (req: Request) => {
       }
 
       if (authUserId) {
+        const mergedAppMetadata = await mergeAppMetadataRole(
+          supabaseAdmin,
+          authUserId,
+          String(targetRow.rol)
+        );
         const { error: updAuthErr } = await supabaseAdmin.auth.admin.updateUserById(authUserId, {
           email,
           password: provisionalPassword,
           email_confirm: true,
-          app_metadata: { rol: targetRow.rol },
+          app_metadata: mergedAppMetadata,
+          ban_duration: targetRow.activo ? "none" : "876000h",
         });
         if (updAuthErr) {
-          return jsonResponse({ error: `Error actualizando clave en Auth: ${updAuthErr.message}` }, 400);
+          return jsonResponse(req, { error: `Error actualizando clave en Auth: ${updAuthErr.message}` }, 400);
         }
       } else {
         const { data: createdAuth, error: createAuthErr } =
@@ -177,9 +240,11 @@ Deno.serve(async (req: Request) => {
             password: provisionalPassword,
             email_confirm: true,
             app_metadata: { rol: targetRow.rol },
+            ban_duration: targetRow.activo ? "none" : "876000h",
           });
         if (createAuthErr || !createdAuth?.user) {
           return jsonResponse(
+            req,
             { error: `Error creando cuenta en Auth: ${createAuthErr?.message || "desconocido"}` },
             400
           );
@@ -199,10 +264,10 @@ Deno.serve(async (req: Request) => {
         .single();
 
       if (saveErr) {
-        return jsonResponse({ error: `Auth creado, pero falló enr_usuarios: ${saveErr.message}` }, 400);
+        return jsonResponse(req, { error: `Auth creado, pero falló enr_usuarios: ${saveErr.message}` }, 400);
       }
 
-      return jsonResponse({
+      return jsonResponse(req, {
         ok: true,
         user: updatedRow,
         authLinked: true,
@@ -226,13 +291,14 @@ Deno.serve(async (req: Request) => {
         : null;
 
       if (!username || !nombre || !email) {
-        return jsonResponse({ error: "Nombre, usuario y correo corporativo son obligatorios." }, 400);
+        return jsonResponse(req, { error: "Nombre, usuario y correo corporativo son obligatorios." }, 400);
       }
       if (!VALID_ROLES.has(rol)) {
-        return jsonResponse({ error: `Rol inválido: ${rol}` }, 400);
+        return jsonResponse(req, { error: `Rol inválido: ${rol}` }, 400);
       }
       if (provisionalPassword && provisionalPassword.length < 8) {
         return jsonResponse(
+          req,
           { error: "La contraseña provisional debe tener al menos 8 caracteres." },
           400
         );
@@ -258,16 +324,19 @@ Deno.serve(async (req: Request) => {
       }
 
       let provisionalPasswordSet = false;
+      const banDuration = activo ? "none" : "876000h";
       if (provisionalPassword) {
         if (authUserId) {
+          const mergedAppMetadata = await mergeAppMetadataRole(supabaseAdmin, authUserId, rol);
           const { error: updAuthErr } = await supabaseAdmin.auth.admin.updateUserById(authUserId, {
             email,
             password: provisionalPassword,
             email_confirm: true,
-            app_metadata: { rol },
+            app_metadata: mergedAppMetadata,
+            ban_duration: banDuration,
           });
           if (updAuthErr) {
-            return jsonResponse({ error: `Error actualizando clave en Auth: ${updAuthErr.message}` }, 400);
+            return jsonResponse(req, { error: `Error actualizando clave en Auth: ${updAuthErr.message}` }, 400);
           }
         } else {
           const { data: createdAuth, error: createAuthErr } =
@@ -276,9 +345,11 @@ Deno.serve(async (req: Request) => {
               password: provisionalPassword,
               email_confirm: true,
               app_metadata: { rol },
+              ban_duration: banDuration,
             });
           if (createAuthErr || !createdAuth?.user) {
             return jsonResponse(
+              req,
               { error: `Error creando usuario en Auth: ${createAuthErr?.message || "desconocido"}` },
               400
             );
@@ -286,6 +357,22 @@ Deno.serve(async (req: Request) => {
           authUserId = createdAuth.user.id;
         }
         provisionalPasswordSet = true;
+      } else if (authUserId) {
+        // Keep Auth email, app_metadata.rol, and active/banned state in sync even without password reset
+        const mergedAppMetadata = await mergeAppMetadataRole(supabaseAdmin, authUserId, rol);
+        const { error: syncAuthErr } = await supabaseAdmin.auth.admin.updateUserById(authUserId, {
+          email,
+          email_confirm: true,
+          app_metadata: mergedAppMetadata,
+          ban_duration: banDuration,
+        });
+        if (syncAuthErr) {
+          return jsonResponse(
+            req,
+            { error: `Error sincronizando cuenta en Auth: ${syncAuthErr.message}` },
+            400
+          );
+        }
       }
 
       const rowPayload: Record<string, unknown> = {
@@ -310,10 +397,10 @@ Deno.serve(async (req: Request) => {
 
       const { data: savedRow, error: saveErr } = await query;
       if (saveErr) {
-        return jsonResponse({ error: `Error guardando perfil en enr_usuarios: ${saveErr.message}` }, 400);
+        return jsonResponse(req, { error: `Error guardando perfil en enr_usuarios: ${saveErr.message}` }, 400);
       }
 
-      return jsonResponse({
+      return jsonResponse(req, {
         ok: true,
         user: savedRow,
         authLinked: Boolean(authUserId),
@@ -321,9 +408,9 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    return jsonResponse({ error: `Acción no soportada: ${action}` }, 400);
+    return jsonResponse(req, { error: `Acción no soportada: ${action}` }, 400);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return jsonResponse({ error: `Error interno en admin-manage-user: ${message}` }, 500);
+    return jsonResponse(req, { error: `Error interno en admin-manage-user: ${message}` }, 500);
   }
 });

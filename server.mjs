@@ -129,8 +129,8 @@ const server = http.createServer((req, res) => {
     const relativePath = pathname.replace(/^\/+/, '');
     const candidate = path.resolve(DIST_DIR, relativePath);
 
-    // Block path traversal outside dist/
-    if (!candidate.startsWith(DIST_DIR)) {
+    // Block path traversal outside dist/ (enforce separator boundary to avoid sibling prefixes like dist-*)
+    if (candidate !== DIST_DIR && !candidate.startsWith(DIST_DIR + path.sep)) {
       res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Forbidden');
       return;
